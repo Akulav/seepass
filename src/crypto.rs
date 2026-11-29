@@ -70,6 +70,131 @@ impl Default for KdfParams {
     }
 }
 
+/// Unlock time aimed for by [`KdfParams::recommended`].
+pub const TARGET_STANDARD: std::time::Duration = std::time::Duration::from_millis(750);
+/// Unlock time aimed for by [`KdfParams::strong`] ("extra strong").
+pub const TARGET_STRONG: std::time::Duration = std::time::Duration::from_millis(2000);
+
+impl KdfParams {
+    /// Parameters tuned to this computer for new vaults and new master passwords: as much
+    /// memory as fits the time budget (more memory is what makes GPU guessing expensive), at
+    /// least 3 passes, never weaker than [`KdfParams::STANDARD`], and at most 1/8 of the RAM.
+    /// Existing vaults keep the parameters stored in their header, so they open as before.
+    pub fn recommended() -> KdfParams {
+        Self::tuned(TARGET_STANDARD)
+    }
+
+    /// Like [`KdfParams::recommended`] for a ~2 s unlock, never weaker than [`KdfParams::STRONG`].
+    pub fn strong() -> KdfParams {
+        let t = Self::tuned(TARGET_STRONG);
+        let s = Self::STRONG;
+        if t.m_cost_kib >= s.m_cost_kib {
+            t
+        } else {
+            s
+        }
+    }
+
+    fn tuned(target: std::time::Duration) -> KdfParams {
+        let ms_per_mib_pass = calibration_ms_per_mib_pass();
+        let ram_cap_mib = total_ram_bytes().map(|b| (b / 8 / (1024 * 1024)) as u32).unwrap_or(256).max(64);
+        choose_params(target.as_secs_f64() * 1000.0, ms_per_mib_pass, ram_cap_mib)
+    }
+
+    /// "64 MiB, 3 passes" style description for the UI.
+    pub fn describe(self) -> String {
+        format!("{} MiB, {} pass{}", self.m_cost_kib / 1024, self.t_cost, if self.t_cost == 1 { "" } else { "es" })
+    }
+
+    /// True when `self` costs an attacker at least as much as `other` per guess.
+    pub fn at_least(self, other: KdfParams) -> bool {
+        self.m_cost_kib >= other.m_cost_kib
+            && (self.m_cost_kib as u64 * self.t_cost as u64) >= (other.m_cost_kib as u64 * other.t_cost as u64)
+    }
+}
+
+/// Pick memory (largest first, within the RAM cap) and passes (3..=8) for a time budget, given
+/// how long one pass over one MiB takes here. Never below [`KdfParams::STANDARD`].
+fn choose_params(target_ms: f64, ms_per_mib_pass: f64, ram_cap_mib: u32) -> KdfParams {
+    let standard = KdfParams::STANDARD;
+    if !(ms_per_mib_pass.is_finite() && ms_per_mib_pass > 0.0) {
+        return standard;
+    }
+    for m_mib in [1024u32, 512, 256, 128, 64] {
+        if m_mib > ram_cap_mib {
+            continue;
+        }
+        let passes = (target_ms / (ms_per_mib_pass * m_mib as f64)).floor();
+        if passes >= 3.0 {
+            return KdfParams { m_cost_kib: m_mib * 1024, t_cost: (passes as u32).min(8), p_cost: 1 };
+        }
+    }
+    standard
+}
+
+/// Milliseconds one Argon2id pass over one MiB takes on this machine (measured once per run on a
+/// 32 MiB, 1-pass derivation of a throwaway password, about 20-80 ms).
+fn calibration_ms_per_mib_pass() -> f64 {
+    static CACHE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let Ok(p) = Params::new(32 * 1024, 1, 1, Some(32)) else { return f64::NAN };
+        let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, p);
+        let mut out = Zeroizing::new([0u8; 32]);
+        let start = std::time::Instant::now();
+        if argon.hash_password_into(b"seepass calibration", b"calibration-salt", out.as_mut()).is_err() {
+            return f64::NAN;
+        }
+        start.elapsed().as_secs_f64() * 1000.0 / 32.0
+    })
+}
+
+/// Physical memory of this computer, when we can tell.
+fn total_ram_bytes() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut s = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        // SAFETY: a correctly sized MEMORYSTATUSEX with dwLength set, valid for the call.
+        (unsafe { GlobalMemoryStatusEx(&mut s) } != 0).then_some(s.total_phys)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kib: u64 = info.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kib * 1024)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    }
+}
+
 /// A derived 256-bit vault key together with the salt/params it came from.
 /// The key bytes are wiped from memory when this is dropped.
 pub struct MasterKey {
@@ -209,6 +334,23 @@ mod tests {
         let mut file = MasterKey::derive_new("pw", P).unwrap().seal(b"data");
         file[10..14].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(open("pw", &file), Err(Error::BadKdfParams)));
+    }
+
+    #[test]
+    fn tuning_picks_memory_first_and_never_goes_below_standard() {
+        // A fast machine: 1 ms per MiB-pass, 750 ms budget -> 128 MiB x 5 passes.
+        assert_eq!(choose_params(750.0, 1.0, 4096), KdfParams { m_cost_kib: 128 * 1024, t_cost: 5, p_cost: 1 });
+        // Very fast: 0.2 ms -> 1 GiB x 3, unless RAM is small.
+        assert_eq!(choose_params(750.0, 0.2, 4096).m_cost_kib, 1024 * 1024);
+        assert_eq!(choose_params(750.0, 0.2, 300).m_cost_kib, 256 * 1024);
+        // A slow machine never drops below the old default.
+        assert_eq!(choose_params(750.0, 50.0, 4096), KdfParams::STANDARD);
+        assert_eq!(choose_params(750.0, f64::NAN, 4096), KdfParams::STANDARD);
+        // Passes are capped.
+        assert_eq!(choose_params(10_000.0, 1.0, 64).t_cost, 8);
+        let r = KdfParams::recommended();
+        assert!(r.at_least(KdfParams::STANDARD) && r.validate().is_ok(), "{r:?}");
+        assert!(KdfParams::strong().at_least(KdfParams::STRONG));
     }
 
     #[test]

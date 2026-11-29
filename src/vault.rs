@@ -15,7 +15,8 @@ use crate::error::{Error, Result};
 
 // Defaults are per field: a container-level `#[serde(default)]` would move
 // fields out of a `Drop` type, which zeroize-on-drop forbids.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+// `Debug` is written by hand below so a stray `{:?}` can never print a secret.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct Entry {
     pub id: String,
     #[serde(default)]
@@ -63,15 +64,62 @@ impl Entry {
         if query.is_empty() {
             return true;
         }
-        let q = query.to_lowercase();
-        [&self.title, &self.username, &self.url, &self.notes].iter().any(|f| f.to_lowercase().contains(&q))
+        // The lowercase copies hold entry text too: wipe them as well.
+        let q = Zeroizing::new(query.to_lowercase());
+        [&self.title, &self.username, &self.url, &self.notes]
+            .iter()
+            .any(|f| Zeroizing::new(f.to_lowercase()).contains(q.as_str()))
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("id", &self.id)
+            .field("title", &"<redacted>")
+            .field("username", &"<redacted>")
+            .field("password", &"<redacted>")
+            .field("url", &"<redacted>")
+            .field("notes", &"<redacted>")
+            .field("created", &self.created)
+            .field("updated", &self.updated)
+            .field("favorite", &self.favorite)
+            .finish()
+    }
+}
+
+#[derive(Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct VaultData {
     #[serde(default)]
     pub entries: Vec<Entry>,
+}
+
+impl std::fmt::Debug for VaultData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "VaultData {{ {} entries }}", self.entries.len())
+    }
+}
+
+/// Serialize the payload into one exactly sized, wiped-on-drop buffer. `serde_json::to_vec`
+/// grows its `Vec` as it goes, and every reallocation leaves an unwiped copy of the
+/// plaintext behind in freed memory.
+fn to_json(data: &VaultData) -> Result<Zeroizing<Vec<u8>>> {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, data)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(count.0));
+    serde_json::to_writer(&mut *out, data)?;
+    debug_assert_eq!(out.len(), count.0, "the buffer never grew");
+    Ok(out)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -246,12 +294,13 @@ impl Vault {
     }
 
     pub fn save(&self) -> Result<()> {
-        let json = Zeroizing::new(serde_json::to_vec(&self.data)?);
+        let json = to_json(&self.data)?;
         let sealed = self.key.seal(&json);
-        if self.path.exists() {
-            // Keep the previous generation around in case something goes wrong
-            // between now and the next successful unlock.
-            let _ = fs::copy(&self.path, backup_path(&self.path));
+        // Keep the previous generation around in case something goes wrong between now and the
+        // next successful unlock. Written atomically too, so a crash mid-copy can't leave a torn
+        // .bak behind; it's only a convenience, so a failure doesn't stop the save.
+        if let Ok(previous) = fs::read(&self.path) {
+            let _ = atomic_write(&backup_path(&self.path), &previous);
         }
         atomic_write(&self.path, &sealed)
     }
@@ -260,7 +309,7 @@ impl Vault {
 /// See [`Vault::export_backup`].
 pub fn write_backup(dest: &Path, password: &str, params: KdfParams, data: &VaultData) -> Result<()> {
     let key = MasterKey::derive_new(password, params)?;
-    let json = Zeroizing::new(serde_json::to_vec(data)?);
+    let json = to_json(data)?;
     atomic_write(dest, &key.seal(&json))
 }
 
@@ -280,6 +329,12 @@ pub fn backup_path(path: &Path) -> PathBuf {
 
 /// Write to a sibling temp file, fsync, then rename over the destination so a
 /// crash mid-write can never leave a half-written vault behind.
+///
+/// * The temp file is created new (`create_new`, random name) and, on Unix, readable only by
+///   you (0600) from the first byte.
+/// * The rename is made durable as well: on Windows with `MOVEFILE_WRITE_THROUGH`, on Unix by
+///   fsyncing the folder afterwards. Otherwise a power cut right after a save could bring back
+///   the previous file.
 pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
@@ -287,19 +342,57 @@ pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<()> {
         }
     }
     let mut tmp = dest.as_os_str().to_owned();
-    tmp.push(format!(".tmp-{:08x}", OsRng.next_u32()));
+    tmp.push(format!(".tmp-{:016x}", OsRng.next_u64()));
     let tmp = PathBuf::from(tmp);
     let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, dest)
+        replace_durably(&tmp, dest)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     Ok(result?)
+}
+
+#[cfg(windows)]
+fn replace_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (a, b) = (wide(from), wide(to));
+    // SAFETY: two NUL-terminated UTF-16 paths that outlive the call.
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)?;
+    // Persist the directory entry change too.
+    if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 /// Delete the vault and its backup. Because every byte on disk is encrypted

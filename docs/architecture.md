@@ -8,8 +8,9 @@ without a window.
 ```text
 src/
 ├── lib.rs          crate root, re-exports Error/Result, VERSION
-├── crypto.rs       vault file format: Argon2id + XChaCha20-Poly1305, header parsing
-├── vault.rs        Vault (unlocked state), Entry, atomic save, .bak, backups, merge, destroy
+├── crypto.rs       vault file format: Argon2id + XChaCha20-Poly1305, header parsing, KDF tuning
+├── vault.rs        Vault (unlocked state), Entry, atomic + durable save, .bak, backups, merge, destroy
+├── clipboard.rs    ClipboardGuard (timed, ownership-checked clearing, salted fingerprint)
 ├── generator.rs    CSPRNG password generator + entropy estimate
 ├── strength.rs     zxcvbn wrapper, master-password policy
 ├── settings.rs     non-secret Settings (JSON) + AppPaths (in the install folder)
@@ -21,11 +22,12 @@ src/
     ├── lock.rs     first-run setup and unlock screens
     ├── vault_view.rs  toolbar, entry list, details, editor, generator window
     ├── dialogs.rs  settings window + modal dialogs (delete, change password, backup)
-    ├── widgets.rs  Windows 11 theme (dark/light, Segoe UI), secret field, strength meter, status bar
-    ├── clipboard.rs   ClipboardGuard (timed, ownership-checked clearing)
+    ├── widgets.rs  theme (the tokens shared by Akulav's apps, dark/light, Segoe UI), secret field, strength meter, status bar
+    ├── clipboard.rs   re-exports seepass::clipboard::ClipboardGuard
     ├── task.rs     Task<T>: run slow work on a thread, poll it from the UI
     └── tests.rs    headless UI tests (egui_kittest), optional screenshot rendering
 examples/demo_vault.rs         creates a vault with fake data for UI testing
+tests/compat.rs                opens tests/fixtures/vault-8.4.0.seepass (written by 8.4.0): the format must not break
 ```
 
 ## Screen state machine

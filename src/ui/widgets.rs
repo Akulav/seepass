@@ -5,12 +5,12 @@ use seepass::strength;
 
 use super::Shared;
 
-/// Windows 11's default accent blue: the main button's fill (white text) in both themes.
-pub const ACCENT: Color32 = Color32::from_rgb(0, 95, 184);
-/// Status colours readable on both themes.
-pub const DANGER: Color32 = Color32::from_rgb(232, 72, 85);
-pub const WARNING: Color32 = Color32::from_rgb(214, 140, 0);
-pub const SUCCESS: Color32 = Color32::from_rgb(56, 158, 72);
+/// The accent shared by Akulav's apps (`--accent #2d6fe8`): the main button's fill (white text) in both themes.
+pub const ACCENT: Color32 = Color32::from_rgb(0x2d, 0x6f, 0xe8);
+/// Status colours (between the light and dark tokens, so they read on both themes).
+pub const DANGER: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
+pub const WARNING: Color32 = Color32::from_rgb(0xe0, 0x8a, 0x00);
+pub const SUCCESS: Color32 = Color32::from_rgb(0x2f, 0xb0, 0x5a);
 
 /// Avatar colours, picked by hashing the entry title.
 const AVATAR_COLORS: [Color32; 8] = [
@@ -24,25 +24,26 @@ const AVATAR_COLORS: [Color32; 8] = [
     Color32::from_rgb(255, 167, 38),
 ];
 
-/// Windows 11's look, dark or light: flat layers with hairline borders, 4 px controls, 8 px cards, Segoe UI.
+/// The look shared by Akulav's apps (tokens from `auto-node/public/app.css`), dark or light: blue-black or
+/// blue-grey layers with hairline borders, 10 px controls, 16 px cards and dialogs, Segoe UI.
 pub fn apply_style(ctx: &egui::Context, dark: bool) {
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     let (base, card, control, hover, border, field) = if dark {
         (
-            Color32::from_rgb(32, 32, 32),
-            Color32::from_rgb(43, 43, 43),
-            Color32::from_rgb(45, 45, 45),
-            Color32::from_rgb(50, 50, 50),
-            Color32::from_rgb(58, 58, 58),
-            Color32::from_rgb(28, 28, 28),
+            Color32::from_rgb(0x0a, 0x0c, 0x11),
+            Color32::from_rgb(0x13, 0x16, 0x1d),
+            Color32::from_rgb(0x1b, 0x1f, 0x28),
+            Color32::from_rgb(0x26, 0x2b, 0x36),
+            Color32::from_rgb(0x26, 0x2a, 0x33),
+            Color32::from_rgb(0x0f, 0x12, 0x18),
         )
     } else {
         (
-            Color32::from_rgb(243, 243, 243),
-            Color32::from_rgb(251, 251, 251),
-            Color32::from_rgb(251, 251, 251),
-            Color32::from_rgb(246, 246, 246),
-            Color32::from_rgb(229, 229, 229),
+            Color32::from_rgb(0xf4, 0xf6, 0xfa),
+            Color32::from_rgb(0xff, 0xff, 0xff),
+            Color32::from_rgb(0xf0, 0xf2, 0xf7),
+            Color32::from_rgb(0xe5, 0xe8, 0xef),
+            Color32::from_rgb(0xdf, 0xe3, 0xeb),
             Color32::WHITE,
         )
     };
@@ -61,18 +62,18 @@ pub fn apply_style(ctx: &egui::Context, dark: bool) {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
         w.bg_stroke = Stroke::new(1.0_f32, border);
-        w.corner_radius = CornerRadius::same(4);
+        w.corner_radius = CornerRadius::same(10);
         w.expansion = 0.0;
     }
-    let accent = if dark { Color32::from_rgb(96, 205, 255) } else { ACCENT };
-    v.selection.bg_fill = if dark { Color32::from_rgb(0, 120, 212) } else { Color32::from_rgb(153, 201, 239) };
+    let accent = if dark { Color32::from_rgb(0x5b, 0x9d, 0xff) } else { ACCENT };
+    v.selection.bg_fill = if dark { Color32::from_rgb(0x1f, 0x3f, 0x7a) } else { Color32::from_rgb(0xc9, 0xdb, 0xfa) };
     v.selection.stroke = Stroke::new(1.0_f32, accent);
     v.hyperlink_color = accent;
     v.text_cursor.stroke = Stroke::new(2.0_f32, accent);
     v.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(70) };
     v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(50) };
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(4);
+    v.window_corner_radius = CornerRadius::same(16);
+    v.menu_corner_radius = CornerRadius::same(10);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -135,7 +136,7 @@ pub fn primary_button(text: &str) -> egui::Button<'static> {
 pub fn card(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(ui.visuals().faint_bg_color)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(16))
         .inner_margin(egui::Margin::symmetric(14, 10))
 }
 

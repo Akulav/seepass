@@ -6,6 +6,7 @@
 //! * [`settings`] – non-secret preferences and file locations.
 //! * [`install`] – the install folder and self-install on Linux/macOS.
 
+pub mod clipboard;
 pub mod crypto;
 pub mod error;
 pub mod generator;

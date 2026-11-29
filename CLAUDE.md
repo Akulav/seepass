@@ -17,8 +17,11 @@ cargo run --example demo_vault               # sample vault for screenshots / ma
 
 ## Layout
 
-- `src/crypto.rs` — key derivation (Argon2) and encryption (ChaCha20-Poly1305), `zeroize` for secrets
-- `src/vault.rs` — vault format and storage
+- `src/crypto.rs` — key derivation (Argon2, tuned per computer: `KdfParams::recommended()` / `strong()`) and
+  encryption (ChaCha20-Poly1305), `zeroize` for secrets
+- `src/vault.rs` — vault format and storage (atomic, durable writes)
+- `src/clipboard.rs` — `ClipboardGuard` (auto-clear, salted fingerprint)
+- `tests/compat.rs` + `tests/fixtures/vault-8.4.0.seepass` — a vault from 8.4.0 must keep opening
 - `src/generator.rs`, `src/strength.rs` — password generator and strength meter
 - `src/settings.rs`, `src/install.rs`, `src/error.rs`, `src/lib.rs`, `src/main.rs`
 - `src/ui/` — eframe app: `lock.rs`, `vault_view.rs`, `dialogs.rs`, `clipboard.rs`, `install_prompt.rs`, `task.rs`,
@@ -34,7 +37,10 @@ cargo run --example demo_vault               # sample vault for screenshots / ma
   (`src/install.rs`). Don't add HTTP dependencies.
 - Clipboard copies of secrets must keep their auto-clear.
 - Tests use generated throwaway vaults only; never commit a real vault.
-- Look: Windows 11 (dark/light, Segoe UI from the Windows fonts folder), in `src/ui/widgets.rs`.
+- Look: the tokens shared by Akulav's apps (AutoNode's `app.css`: `#0a0c11`/`#f4f6fa`, accent `#2d6fe8`, 10/16 px
+  radii), dark/light, Segoe UI from the Windows fonts folder, in `src/ui/widgets.rs`.
+- The window stays egui with the system title bar. GPUI was considered (2026-11) and **not** adopted: gpui 0.2.2
+  links a full HTTP/TLS client (`zed-reqwest`) into the binary, which the "no network code" rule forbids.
 
 ## graphify
 

@@ -33,12 +33,34 @@ Out of scope:
 
 | Purpose | Algorithm | Parameters |
 |---|---|---|
-| Password → key | Argon2id (v1.3) | 64 MiB, 3 passes, 1 lane (default); 256 MiB, 4 passes ("extra strong"); 16-byte random salt |
+| Password → key | Argon2id (v1.3) | tuned per computer (see below), never less than 64 MiB × 3 passes × 1 lane; 16-byte random salt |
 | Encryption + integrity | XChaCha20-Poly1305 | 256-bit key, 192-bit random nonce per save, 128-bit tag |
 | Random numbers | OS CSPRNG (`getrandom`) | salts, nonces, entry ids, generated passwords |
 
 All primitives come from the audited [RustCrypto](https://github.com/RustCrypto)
 crates. SeePass does not implement any cryptography of its own.
+
+### Key-derivation settings, tuned per computer
+
+Memory is what makes Argon2 expensive on GPUs, so SeePass spends as much of it as the
+time budget allows. When it creates a vault, sets a new master password or strengthens
+a vault, it times one 32 MiB pass of Argon2id (about 10–50 ms) and picks the largest of
+1 GiB / 512 / 256 / 128 / 64 MiB that still allows **at least 3 passes** within
+**~0.75 s** (~2 s for "extra strong"), up to 8 passes, and never more than **1/8 of the
+computer's RAM**. The result is never weaker than 64 MiB × 3 (8.4's default; "extra
+strong" never below 8.4's 256 MiB × 4).
+
+| Computer (measured) | Default | Extra strong |
+|---|---|---|
+| Fast desktop, 2026 (64 MiB × 3 took 0.06 s) | 512 MiB × 4 (0.71 s) | 1 GiB × 5 (1.85 s) |
+| Slow or low-RAM machine | at least 64 MiB × 3 | at least 256 MiB × 4 |
+
+The chosen settings are written into the vault's header, as always, so a vault opens with
+the settings it was made with on any computer. A vault created on a slow machine keeps its
+cheaper settings until you use **Settings → General → Strengthen…**, which re-encrypts it
+with the same master password and this computer's settings (shown only when they are
+stronger). Opening a strongly tuned vault on a much slower computer takes proportionally
+longer.
 
 ### Vault file format (version 1)
 
@@ -73,10 +95,16 @@ both give "wrong master password, or the vault file is corrupted".
 ### Saving
 
 Each save re-encrypts the whole payload with a fresh nonce, writes it to a
-temporary sibling file, `fsync`s it, and renames it over the vault. A crash or
-power loss during a save leaves either the old vault or the new one, never half
-of each. Before replacing the vault, the previous version is copied to
-`vault.seepass.bak`. That copy is encrypted the same way.
+new temporary sibling file (random name, created exclusively; mode 0600 on
+Linux/macOS), `fsync`s it, and renames it over the vault. The rename itself is
+made durable: `MoveFileExW(MOVEFILE_WRITE_THROUGH)` on Windows, an `fsync` of the
+folder on Linux/macOS. A crash or power loss during a save leaves either the old
+vault or the new one, never half of each. Before replacing the vault, the
+previous version is written to `vault.seepass.bak` the same atomic way. That copy
+is encrypted the same way.
+
+Vaults written by older versions keep opening: `tests/compat.rs` opens a vault
+written by 8.4.0, saves it and opens it again on every test run.
 
 ### Settings
 
@@ -91,6 +119,11 @@ holds no secrets.
   vault) overwrites every title, username, password and note.
 - Password input buffers, decrypted plaintext and generated passwords are
   `Zeroizing` too.
+- The JSON payload is serialized into a single buffer sized exactly in advance
+  (a first pass only counts bytes), so no reallocation leaves an unwiped copy of
+  the plaintext behind. Search compares wiped-on-drop lowercase copies.
+- `Entry` and `VaultData` print `<redacted>` for every secret field in debug
+  output, so no `{:?}` anywhere can leak one into a log or a crash message.
 - Argon2 and file I/O run on a worker thread, so the UI never freezes while
   deriving a key.
 
@@ -98,9 +131,18 @@ holds no secrets.
 
 Copying a secret stores a SHA-256 of what was copied. When the timer fires
 (20 s by default), SeePass clears the clipboard **only if it still holds that
-value**, so something you copied afterwards is left alone. On Windows, the copy
-is flagged to stay out of clipboard history (Win+V) and cloud clipboard sync.
-The clipboard is also cleared on lock and on exit.
+value**, so something you copied afterwards is left alone. The hash covers a
+random per-run salt plus the text, so it can't be looked up in a list of common
+passwords. On Windows, the copy is flagged to stay out of clipboard history
+(Win+V) and cloud clipboard sync. The clipboard is also cleared on lock and on
+exit.
+
+## Locking
+
+The vault locks after the idle time you choose (5 minutes by default), when you
+press Ctrl+L, and (by default) **as soon as the window is minimized**. Locking
+drops the unlocked vault, which wipes the key and every entry, and clears a
+secret you copied.
 
 ## Master password policy
 

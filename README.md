@@ -47,9 +47,9 @@ Every release also ships `SHA256SUMS.txt` so you can verify your download (`sha2
 <td width="50%" valign="top">
 
 ### 🔐 Strong, modern crypto
-- **Argon2id** key derivation and **XChaCha20-Poly1305** authenticated encryption.
+- **Argon2id** key derivation, **tuned to your computer** (about ¾ s per unlock: typically 512 MiB × 4 passes), and **XChaCha20-Poly1305** authenticated encryption.
 - Every byte of the file, header included, is tamper-evident. [Details](docs/security.md).
-- **Auto-lock** after inactivity; locking wipes the decrypted data and key from memory.
+- **Auto-lock** after inactivity and **when minimized**; locking wipes the decrypted data and key from memory.
 
 </td>
 <td width="50%" valign="top">

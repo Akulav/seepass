@@ -101,7 +101,10 @@ impl App {
 
         if let Screen::Unlocked(_) = self.screen {
             let limit = self.shared.settings.auto_lock_secs;
-            if limit > 0 && self.shared.last_activity.elapsed() >= Duration::from_secs(limit) {
+            let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+            if self.shared.settings.lock_on_minimize && minimized {
+                self.lock("Locked when minimized");
+            } else if limit > 0 && self.shared.last_activity.elapsed() >= Duration::from_secs(limit) {
                 self.lock("Locked after inactivity");
             }
             // Keep ticking while idle so the auto-lock timer can fire.

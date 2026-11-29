@@ -7,6 +7,34 @@ section whose heading matches the `Cargo.toml` version as that release's notes.
 
 ## [Unreleased]
 
+## [8.5.0] - 2026-11-29
+
+### Security
+- **Key derivation tuned to your computer.** New vaults, new master passwords and backups made after a password change
+  get Argon2id settings measured on this machine (~0.75 s per unlock, ~2 s with "extra strong"): as much memory as
+  fits, at least 3 passes, never weaker than before and never more than 1/8 of the RAM. On a typical desktop that is
+  512 MiB × 4 passes instead of 64 MiB × 3, so every guess costs an attacker over 10× more. **Existing vaults open
+  exactly as before** (their settings are stored in the file); Settings → General offers **Strengthen…** to re-key
+  one with the same master password.
+- **Lock when minimized** (on by default): minimizing the window locks the vault and clears a copied secret at once.
+- **Crash-safe saves, all the way down:** the `.bak` copy of the previous vault is now written atomically too (a crash
+  during the copy could leave a torn backup), the final rename is flushed to disk (`MOVEFILE_WRITE_THROUGH` on
+  Windows, a folder fsync on Linux/macOS), and new vault, backup and settings files are created readable only by you
+  (0600) on Linux/macOS.
+- **Fewer stray copies of secrets in memory:** the vault is serialized into one exactly sized, wiped-on-drop buffer
+  (growing a buffer used to leave unwiped copies behind), and search no longer leaves lowercase copies of entry text.
+- **Secrets can't leak through debug output:** entries and vault data print `<redacted>` instead of their fields.
+- The clipboard's memory of what was copied is a SHA-256 over a random per-run salt, not a plain hash that could be
+  matched against a list of common passwords.
+
+### Changed
+- **The look of Akulav's other apps** (AutoNode, AkulavBox): blue-black or blue-grey layers, the #2d6fe8 accent,
+  10 px controls and 16 px cards, in dark and light. The window keeps the system's own title bar.
+
+### Added
+- A test that opens a vault written by 8.4.0 (`tests/fixtures/vault-8.4.0.seepass`), saves it and opens it again, so
+  the file format can't break unnoticed.
+
 ## [8.4.0] - 2026-11-22
 
 ### Changed

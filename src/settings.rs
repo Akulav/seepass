@@ -16,13 +16,21 @@ pub struct Settings {
     pub auto_lock_secs: u64,
     /// Clear a copied secret from the clipboard after this many seconds. 0 = never.
     pub clipboard_clear_secs: u64,
+    /// Lock as soon as the window is minimized.
+    pub lock_on_minimize: bool,
     /// Overrides the default vault location.
     pub vault_path: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dark_mode: true, auto_lock_secs: 300, clipboard_clear_secs: 20, vault_path: None }
+        Self {
+            dark_mode: true,
+            auto_lock_secs: 300,
+            clipboard_clear_secs: 20,
+            lock_on_minimize: true,
+            vault_path: None,
+        }
     }
 }
 

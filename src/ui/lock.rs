@@ -106,7 +106,7 @@ pub fn setup(ctx: &egui::Context, s: &mut SetupState, shared: &mut Shared) -> Op
         widgets::strength_meter(ui, &s.password);
         let enter = widgets::secret_field(ui, &mut s.confirm, &mut s.show, "Repeat master password").lost_focus()
             && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.checkbox(&mut s.strong_kdf, "Extra-strong key derivation (slower unlock, 256 MiB)");
+        ui.checkbox(&mut s.strong_kdf, "Extra-strong key derivation (about 2 s to unlock)");
         widgets::error_label(ui, &s.error);
 
         ui.add_space(4.0);
@@ -129,8 +129,12 @@ pub fn setup(ctx: &egui::Context, s: &mut SetupState, shared: &mut Shared) -> Op
                 s.error = None;
                 let password = s.password.clone();
                 let path = shared.vault_path.clone();
-                let params = if s.strong_kdf { KdfParams::STRONG } else { KdfParams::STANDARD };
-                s.task = Some(Task::spawn(ui.ctx(), move || Vault::create(path, &password, params)));
+                let strong = s.strong_kdf;
+                // Tuned to this computer (a ~50 ms measurement), on the worker thread.
+                s.task = Some(Task::spawn(ui.ctx(), move || {
+                    let params = if strong { KdfParams::strong() } else { KdfParams::recommended() };
+                    Vault::create(path, &password, params)
+                }));
             }
         }
 

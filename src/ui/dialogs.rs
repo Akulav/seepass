@@ -36,6 +36,13 @@ pub enum Dialog {
     DestroyVault {
         typed: String,
     },
+    /// Re-key with the same master password and key-derivation settings tuned to this computer.
+    Strengthen {
+        password: Zeroizing<String>,
+        show: bool,
+        error: Option<String>,
+        task: Option<Task<Result<MasterKey>>>,
+    },
 }
 
 #[derive(Default)]
@@ -114,7 +121,7 @@ pub fn settings_page(ui: &mut egui::Ui, u: &mut Unlocked, shared: &mut Shared) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         if u.settings_tab == 0 {
             section(ui, "APPEARANCE", |ui| {
-                setting_row(ui, "Theme", "Windows 11 dark or light", |ui| {
+                setting_row(ui, "Theme", "Dark or light", |ui| {
                     let mut dark = shared.settings.dark_mode;
                     // Right-to-left, so Light is added first.
                     if widgets::toggle_button(ui, !dark, "☀ Light").clicked() {
@@ -132,6 +139,11 @@ pub fn settings_page(ui: &mut egui::Ui, u: &mut Unlocked, shared: &mut Shared) {
             });
 
             section(ui, "SECURITY", |ui| {
+                setting_row(ui, "Lock when minimized", "Minimizing the window locks the vault right away", |ui| {
+                    if ui.checkbox(&mut shared.settings.lock_on_minimize, "").changed() {
+                        shared.save_settings();
+                    }
+                });
                 setting_row(ui, "Auto-lock after", "Locks the vault when you step away. 0 = never", |ui| {
                     let mut lock_min = shared.settings.auto_lock_secs / 60;
                     let r =
@@ -168,6 +180,26 @@ pub fn settings_page(ui: &mut egui::Ui, u: &mut Unlocked, shared: &mut Shared) {
                         u.dialog = Some(Dialog::ChangePassword(PasswordForm::default(), None));
                     }
                 });
+                // Vaults made on a slower computer (or by an older version) keep their original,
+                // cheaper settings until re-keyed. Offer to bring them up to what this one can do.
+                let tuned = KdfParams::recommended();
+                if !p.at_least(tuned) {
+                    setting_row(
+                        ui,
+                        "Stronger protection",
+                        &format!("Up to {} here: much slower guessing", tuned.describe()),
+                        |ui| {
+                            if row_button(ui, "🛡 Strengthen...").clicked() {
+                                u.dialog = Some(Dialog::Strengthen {
+                                    password: Zeroizing::default(),
+                                    show: false,
+                                    error: None,
+                                    task: None,
+                                });
+                            }
+                        },
+                    );
+                }
             });
         }
         if u.settings_tab == 1 {
@@ -288,21 +320,23 @@ pub fn show_dialog(ctx: &egui::Context, u: &mut Unlocked, shared: &mut Shared) -
                 widgets::secret_field(ui, &mut form.new, &mut form.show, "New master password");
                 widgets::strength_meter(ui, &form.new);
                 widgets::secret_field(ui, &mut form.confirm, &mut form.show, "Repeat new master password");
-                ui.checkbox(&mut form.strong, "Extra-strong key derivation (256 MiB)");
+                ui.checkbox(&mut form.strong, "Extra-strong key derivation (about 2 s to unlock)");
                 widgets::error_label(ui, &form.error);
                 let busy = task.is_some();
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!busy, egui::Button::new("Change")).clicked() {
                         form.error = validate_new(&form.new, &form.confirm, true);
                         if form.error.is_none() {
-                            // Verify the current password and derive the new key off-thread.
+                            // Verify the current password and derive the new key off-thread, with
+                            // key-derivation settings tuned to this computer.
                             let path = u.vault.path().to_path_buf();
                             let (cur, new) = (form.current.clone(), form.new.clone());
-                            let params = if form.strong { KdfParams::STRONG } else { KdfParams::STANDARD };
+                            let strong = form.strong;
                             *task = Some(Task::spawn(ui.ctx(), move || {
                                 let bytes = std::fs::read(&path)?;
                                 seepass::crypto::open(&cur, &bytes)
                                     .map_err(|_| seepass::Error::Kdf("the current password is wrong".into()))?;
+                                let params = if strong { KdfParams::strong() } else { KdfParams::recommended() };
                                 MasterKey::derive_new(&new, params)
                             }));
                         }
@@ -379,6 +413,45 @@ pub fn show_dialog(ctx: &egui::Context, u: &mut Unlocked, shared: &mut Shared) -
                 });
             }
 
+            Dialog::Strengthen { password, show, error, task } => {
+                if let Some(result) = task::take(task) {
+                    match result.and_then(|key| u.vault.set_key(key)) {
+                        Ok(()) => {
+                            shared.toast(format!("Protection strengthened: {}", u.vault.kdf_params().describe()));
+                            close = true;
+                        }
+                        Err(e) => *error = Some(e.to_string()),
+                    }
+                }
+                let tuned = KdfParams::recommended();
+                ui.heading("Strengthen protection");
+                ui.label(format!(
+                    "Your vault is re-encrypted with the same master password, now derived with {} instead of {}. \
+                     Unlocking takes a little longer; guessing your password takes much longer.",
+                    tuned.describe(),
+                    u.vault.kdf_params().describe()
+                ));
+                widgets::secret_field(ui, password, show, "Master password");
+                widgets::error_label(ui, error);
+                let busy = task.is_some();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy && !password.is_empty(), egui::Button::new("Strengthen")).clicked() {
+                        let path = u.vault.path().to_path_buf();
+                        let pw = password.clone();
+                        *task = Some(Task::spawn(ui.ctx(), move || {
+                            let bytes = std::fs::read(&path)?;
+                            seepass::crypto::open(&pw, &bytes)
+                                .map_err(|_| seepass::Error::Kdf("that is not the master password".into()))?;
+                            MasterKey::derive_new(&pw, KdfParams::recommended())
+                        }));
+                    }
+                    close |= ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
+                    if busy {
+                        ui.spinner();
+                    }
+                });
+            }
+
             Dialog::DestroyVault { typed } => {
                 ui.heading(RichText::new("Delete this vault?").color(DANGER));
                 ui.label(
@@ -410,6 +483,7 @@ pub fn show_dialog(ctx: &egui::Context, u: &mut Unlocked, shared: &mut Shared) -
         Some(Dialog::ChangePassword(_, t)) => t.is_some(),
         Some(Dialog::ExportBackup { task, .. }) => task.is_some(),
         Some(Dialog::ImportBackup { task, .. }) => task.is_some(),
+        Some(Dialog::Strengthen { task, .. }) => task.is_some(),
         _ => false,
     };
     if close || (modal.should_close() && !busy) {
