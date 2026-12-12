@@ -32,54 +32,45 @@ pub struct LockState {
     dev_tried: bool,
 }
 
-/// Centered card used by both screens.
-fn card<R>(ctx: &egui::Context, logo: Option<egui::TextureHandle>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::CentralPanel::default()
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    let width = 400.0_f32.min(ui.available_width() - 8.0);
-                    ui.add_space((ui.available_height() * 0.10).max(16.0));
-                    ui.vertical_centered(|ui| {
-                        widgets::logo(ui, &logo, 72.0);
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("SeePass").size(26.0).strong());
-                        ui.label(RichText::new("Offline password manager").weak());
+/// Centred card used by both screens: logo, title and subtitle centred at the top, then the form.
+fn card(
+    ctx: &egui::Context,
+    logo: Option<egui::TextureHandle>,
+    title: &str,
+    subtitle: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let width = 420.0_f32.min(ui.available_width() - 16.0);
+            ui.add_space((ui.available_height() * 0.12).max(24.0));
+            widgets::centered(ui, width, |ui| {
+                let p = widgets::pal(ui);
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .corner_radius(egui::CornerRadius::same(widgets::R_CARD))
+                    .shadow(ui.visuals().window_shadow)
+                    .inner_margin(egui::Margin::same(32))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            widgets::logo(ui, &logo, 64.0);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(title).size(22.0).strong().color(p.text));
+                            ui.add(egui::Label::new(RichText::new(subtitle).color(p.muted)).wrap());
+                        });
+                        ui.add_space(14.0);
+                        add(ui);
                     });
-                    ui.add_space(14.0);
-                    // Centre the fixed-width card.
-                    let pad = ((ui.available_width() - width) / 2.0 - ui.spacing().item_spacing.x).max(0.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(pad);
-                        let v = ui.visuals();
-                        egui::Frame::new()
-                            .fill(v.window_fill)
-                            .stroke(v.window_stroke)
-                            .corner_radius(egui::CornerRadius::same(14))
-                            .shadow(egui::Shadow {
-                                offset: [0, 6],
-                                blur: 20,
-                                spread: 0,
-                                color: egui::Color32::from_black_alpha(if v.dark_mode { 90 } else { 26 }),
-                            })
-                            .inner_margin(egui::Margin::same(22))
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_width(width - 44.0);
-                                    add(ui)
-                                })
-                                .inner
-                            })
-                            .inner
-                    })
-                    .inner
-                })
-                .inner
-        })
-        .inner
+            });
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("SeePass · offline password manager").small().color(widgets::pal(ui).muted));
+            });
+        });
+    });
 }
-
 pub fn setup(ctx: &egui::Context, s: &mut SetupState, shared: &mut Shared) -> Option<Next> {
     if let Some(result) = task::take(&mut s.task) {
         match result {
@@ -93,15 +84,8 @@ pub fn setup(ctx: &egui::Context, s: &mut SetupState, shared: &mut Shared) -> Op
     let busy = s.task.is_some();
     let mut next = None;
 
-    card(ctx, shared.logo.clone(), |ui| {
-        ui.label(RichText::new("Create your vault").size(18.0).strong());
-        ui.label(
-            RichText::new(
-                "Choose a master password. It is the only way to open your vault - it cannot be recovered or reset.",
-            )
-            .weak(),
-        );
-        ui.add_space(4.0);
+    let subtitle = "Choose a master password. It is the only way to open your vault - it cannot be recovered or reset.";
+    card(ctx, shared.logo.clone(), "Create your vault", subtitle, |ui| {
         widgets::secret_field(ui, &mut s.password, &mut s.show, "Master password");
         widgets::strength_meter(ui, &s.password);
         let enter = widgets::secret_field(ui, &mut s.confirm, &mut s.show, "Repeat master password").lost_focus()
@@ -109,17 +93,10 @@ pub fn setup(ctx: &egui::Context, s: &mut SetupState, shared: &mut Shared) -> Op
         ui.checkbox(&mut s.strong_kdf, "Extra-strong key derivation (about 2 s to unlock)");
         widgets::error_label(ui, &s.error);
 
-        ui.add_space(4.0);
-        let create = ui.add_enabled(
-            !busy,
-            widgets::primary_button("Create vault").min_size(egui::vec2(ui.available_width(), 36.0)),
-        );
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Deriving key...");
-            });
-        }
+        ui.add_space(6.0);
+        let w = ui.available_width();
+        let create = ui.add_enabled_ui(!busy, |ui| widgets::primary(ui, "Create vault", w)).inner;
+        busy_line(ui, busy);
         if (create.clicked() || enter) && !busy {
             if let Some(problem) = strength::master_password_problem(&s.password) {
                 s.error = Some(problem);
@@ -138,10 +115,14 @@ pub fn setup(ctx: &egui::Context, s: &mut SetupState, shared: &mut Shared) -> Op
             }
         }
 
-        ui.add_space(12.0);
-        ui.separator();
-        ui.label(RichText::new("Already have a vault or an encrypted backup?").small());
-        if ui.add_enabled(!busy, egui::Button::new("Open existing vault file...")).clicked() {
+        ui.add_space(10.0);
+        widgets::divider(ui);
+        ui.add_space(6.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("Already have a vault?").small().color(widgets::pal(ui).muted));
+        });
+        let w = ui.available_width();
+        if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, "Open existing vault file...", w)).inner.clicked() {
             if let Some(path) = rfd::FileDialog::new()
                 .set_title("Open SeePass vault")
                 .add_filter("SeePass vault", &["seepass"])
@@ -183,9 +164,7 @@ pub fn unlock(ctx: &egui::Context, s: &mut LockState, shared: &mut Shared) -> Op
     let busy = s.task.is_some();
     let mut next = None;
 
-    card(ctx, shared.logo.clone(), |ui| {
-        ui.label(RichText::new("Welcome back").size(18.0).strong());
-        ui.label(RichText::new("Enter your master password to unlock.").weak());
+    card(ctx, shared.logo.clone(), "Welcome back", "Enter your master password to unlock.", |ui| {
         let resp = widgets::secret_field(ui, &mut s.password, &mut s.show, "Master password");
         if !s.focused {
             resp.request_focus();
@@ -197,16 +176,10 @@ pub fn unlock(ctx: &egui::Context, s: &mut LockState, shared: &mut Shared) -> Op
         } else {
             widgets::error_label(ui, &s.error);
         }
-        ui.add_space(4.0);
-        let clicked = ui
-            .add_enabled(!busy, widgets::primary_button("Unlock").min_size(egui::vec2(ui.available_width(), 36.0)))
-            .clicked();
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Deriving key...");
-            });
-        }
+        ui.add_space(6.0);
+        let w = ui.available_width();
+        let clicked = ui.add_enabled_ui(!busy, |ui| widgets::primary(ui, "Unlock", w)).inner.clicked();
+        busy_line(ui, busy);
         if (clicked || enter) && !busy && !s.password.is_empty() {
             s.error = None;
             let password = s.password.clone();
@@ -214,29 +187,45 @@ pub fn unlock(ctx: &egui::Context, s: &mut LockState, shared: &mut Shared) -> Op
             s.task = Some(Task::spawn(ui.ctx(), move || Vault::unlock(path, &password)));
         }
 
-        ui.add_space(12.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Open a different vault...").small()).clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Open SeePass vault")
-                    .add_filter("SeePass vault", &["seepass"])
-                    .add_filter("All files", &["*"])
-                    .pick_file()
-                {
-                    shared.set_vault_path(path);
-                    *s = LockState::default();
+        ui.add_space(10.0);
+        widgets::divider(ui);
+        ui.add_space(6.0);
+        let two = shared.vault_path != shared.paths.default_vault;
+        let gap = ui.spacing().item_spacing.x;
+        let bw = if two { (ui.available_width() - gap) / 2.0 } else { ui.available_width() };
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                if widgets::button(ui, "Open a different vault...", bw).clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Open SeePass vault")
+                        .add_filter("SeePass vault", &["seepass"])
+                        .add_filter("All files", &["*"])
+                        .pick_file()
+                    {
+                        shared.set_vault_path(path);
+                        *s = LockState::default();
+                    }
                 }
-            }
-            if shared.vault_path != shared.paths.default_vault
-                && ui.add_enabled(!busy, egui::Button::new("Use default vault").small()).clicked()
-            {
-                let default = shared.paths.default_vault.clone();
-                shared.set_vault_path(default);
-                *s = LockState::default();
-                next = Some(Next::Locked);
-            }
+                if two && widgets::button(ui, "Use default vault", bw).clicked() {
+                    let default = shared.paths.default_vault.clone();
+                    shared.set_vault_path(default);
+                    *s = LockState::default();
+                    next = Some(Next::Locked);
+                }
+            })
         });
     });
     next
+}
+
+/// "Deriving key..." with a spinner, centred, while the worker runs.
+fn busy_line(ui: &mut egui::Ui, busy: bool) {
+    if busy {
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Deriving key...").color(widgets::pal(ui).muted));
+            });
+        });
+    }
 }

@@ -7,6 +7,24 @@ section whose heading matches the `Cargo.toml` version as that release's notes.
 
 ## [Unreleased]
 
+## [8.6.0] - 2026-12-13
+
+### Changed
+- New look, in the colours shared by Akulav's apps (dark `#0a0c11`, light
+  `#f4f6fa`, accent `#2d6fe8`): cards with hairline borders, 34 px controls,
+  10 px / 16 px corners, one blue button per screen.
+- Search sits centred in the top bar; New is the main action on the right.
+- Entry details are centred: avatar, title, then Star / Edit / Delete as equal
+  buttons, and all fields in one card with the Copy buttons lined up.
+- The editor puts the form in one card with aligned fields; Cancel and Save
+  sit bottom right.
+- Lock and setup screens are one centred card with the logo inside.
+- Settings use a segmented tab control and right-aligned controls; "Lock when
+  minimized" is a switch.
+- Dialogs and the generator have more padding and right-aligned buttons; the
+  strength meter has five segments.
+- Thinner status bar with a coloured lock-state dot.
+
 ## [8.5.0] - 2026-11-29
 
 ### Security
@@ -183,6 +201,7 @@ A complete rewrite in Rust. The 7.x C# code is kept under `legacy/` for referenc
 
 Last C# / WinForms release. See `legacy/`.
 
-[Unreleased]: https://github.com/Akulav/offline-password-manager/compare/v8.1.0...HEAD
+[Unreleased]: https://github.com/Akulav/offline-password-manager/compare/v8.6.0...HEAD
+[8.6.0]: https://github.com/Akulav/offline-password-manager/releases/tag/v8.6.0
 [8.1.0]: https://github.com/Akulav/offline-password-manager/releases/tag/v8.1.0
 [8.0.0]: https://github.com/Akulav/offline-password-manager/blob/main/CHANGELOG.md#800---2026-11-03
