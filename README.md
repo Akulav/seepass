@@ -8,9 +8,10 @@
 
 No cloud. No accounts. No telemetry. It never touches the network. One file per system that installs and updates itself.
 
-[![Latest release](https://img.shields.io/github/v/release/Akulav/offline-password-manager?style=for-the-badge&label=release&color=e5383b)](https://github.com/Akulav/offline-password-manager/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Akulav/offline-password-manager/total?style=for-the-badge&color=f4b740)](https://github.com/Akulav/offline-password-manager/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/Akulav/offline-password-manager/build.yml?branch=main&style=for-the-badge&label=build)](https://github.com/Akulav/offline-password-manager/actions/workflows/build.yml)
+[![Version](https://img.shields.io/github/v/release/Akulav/seepass?style=for-the-badge&label=version&color=8b5cf6)](CHANGELOG.md)
+[![Downloads](https://img.shields.io/github/downloads/Akulav/seepass/total?style=for-the-badge&color=f4b740)](https://github.com/Akulav/seepass/releases)
+[![Commits](https://img.shields.io/github/last-commit/Akulav/seepass/main?style=for-the-badge&label=updated)](https://github.com/Akulav/seepass/commits/main)
+[![Build](https://img.shields.io/github/actions/workflow/status/Akulav/seepass/ci.yml?branch=main&style=for-the-badge&label=build)](https://github.com/Akulav/seepass/actions/workflows/ci.yml)
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=flat-square&logo=linux&logoColor=black)
@@ -18,7 +19,9 @@ No cloud. No accounts. No telemetry. It never touches the network. One file per 
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-### [⬇ Download the latest release](https://github.com/Akulav/offline-password-manager/releases/latest)
+### [⬇ Download the latest release](https://github.com/Akulav/seepass/releases/latest)
+
+<sub>Every version is a <a href="https://github.com/Akulav/seepass/releases">GitHub Release</a> with one file per system, its source archives (.zip, .tar.gz) and <code>SHA256SUMS.txt</code> with the SHA-256 checksum of each.</sub>
 
 <img src="docs/screenshots/details-dark.png" width="49%" alt="Entry page, dark theme: reused-password warning, strength pill, copy buttons">
 <img src="docs/screenshots/details-light.png" width="49%" alt="Entry page, light theme">
@@ -34,9 +37,9 @@ one.
 
 | Platform | File | Notes |
 | :-- | :-- | :-- |
-| 🪟 **Windows 10 / 11** (x64) | [`SeePass-setup.exe`](https://github.com/Akulav/offline-password-manager/releases/latest/download/SeePass-setup.exe) | Asks where to install. No admin rights needed. |
-| 🐧 **Linux** (x64) | [`SeePass-linux-x64`](https://github.com/Akulav/offline-password-manager/releases/latest/download/SeePass-linux-x64) | glibc 2.35+ (Ubuntu 22.04 or newer), X11 or Wayland |
-| 🍎 **macOS** (Apple Silicon) | [`SeePass-macos-arm64`](https://github.com/Akulav/offline-password-manager/releases/latest/download/SeePass-macos-arm64) | macOS 12+ |
+| 🪟 **Windows 10 / 11** (x64) | [`SeePass-setup.exe`](https://github.com/Akulav/seepass/releases/latest/download/SeePass-setup.exe) | Asks where to install. No admin rights needed. |
+| 🐧 **Linux** (x64) | [`SeePass-linux-x64`](https://github.com/Akulav/seepass/releases/latest/download/SeePass-linux-x64) | glibc 2.35+ (Ubuntu 22.04 or newer), X11 or Wayland |
+| 🍎 **macOS** (Apple Silicon) | [`SeePass-macos-arm64`](https://github.com/Akulav/seepass/releases/latest/download/SeePass-macos-arm64) | macOS 12+ |
 
 Every release also ships `SHA256SUMS.txt` so you can verify your download (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
 
@@ -160,16 +163,16 @@ opening that old vault until you install it.)
 
 ### Publishing a release
 
-Releases are fully automated by [`.github/workflows/build.yml`](.github/workflows/build.yml):
+Releases follow the convention shared by every Akulav app ([docs/RELEASING.md](docs/RELEASING.md)):
 
-1. Bump `version` in `Cargo.toml` and add its section to [`CHANGELOG.md`](CHANGELOG.md).
-2. Push to `main`.
-3. If no release with that version exists, CI checks formatting and Clippy, tests and builds all three systems, tags
-   the commit `vX.Y.Z` and publishes a GitHub release with exactly three programs, `SeePass-setup.exe`,
-   `SeePass-linux-x64` and `SeePass-macos-arm64`, plus `SHA256SUMS.txt`. The notes come from the changelog.
+1. Bump `version` in `Cargo.toml` and date its section in [`CHANGELOG.md`](CHANGELOG.md).
+2. Commit as `vX.Y.Z: …`, tag `vX.Y.Z` and push the commit and the tag.
+3. The tag runs [`release.yml`](.github/workflows/release.yml): the checks and builds in
+   [`ci.yml`](.github/workflows/ci.yml) run again, then a GitHub release is published with exactly `SeePass-setup.exe`, `SeePass-linux-x64` and `SeePass-macos-arm64`,
+   plus `SHA256SUMS.txt` (which also covers the source archives). The notes come from the changelog.
 
 SeePass never checks for updates by itself (it never touches the network): running a newer setup or binary updates the
-installed copy in its folder. See [docs/releasing.md](docs/releasing.md).
+installed copy in its folder.
 
 ### Building from source
 
@@ -207,8 +210,9 @@ themselves.
 
 - [docs/security.md](docs/security.md): security design and threat model
 - [docs/architecture.md](docs/architecture.md): how it works inside and where each piece of the code lives
-- [docs/releasing.md](docs/releasing.md): publishing a release
+- [docs/RELEASING.md](docs/RELEASING.md): publishing a release
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version
+- [docs/API.md](docs/API.md): the API reference: the vault file format, backups, settings and the command line
 
 ## 🙏 Credits
 

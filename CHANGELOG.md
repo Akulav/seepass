@@ -3,9 +3,21 @@
 All notable changes to SeePass are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and SeePass uses
 [Semantic Versioning](https://semver.org/). The release workflow publishes the
-section whose heading matches the `Cargo.toml` version as that release's notes.
+section of the tagged version as that release's notes.
 
 ## [Unreleased]
+
+## [8.6.1] - 2026-12-21
+
+### Added
+
+- [docs/API.md](docs/API.md): the full API reference (vault file format, backups, settings, command line).
+- [docs/RELEASING.md](docs/RELEASING.md): versions, the changelog and how a tag becomes a release with checksums.
+
+### Changed
+
+- Releases follow the convention shared by every Akulav app ([docs/RELEASING.md](docs/RELEASING.md)): pushing a `vX.Y.Z` tag publishes the release (a push to `main` only runs the checks), and `SHA256SUMS.txt` now also lists the SHA-256 of the source archives. The workflows are `ci.yml` (checks and builds) and `release.yml`. The release file names are unchanged, so installed copies keep updating.
+- Links point at the repository's current name, `Akulav/seepass`.
 
 ## [8.6.0] - 2026-12-13
 
@@ -201,7 +213,8 @@ A complete rewrite in Rust. The 7.x C# code is kept under `legacy/` for referenc
 
 Last C# / WinForms release. See `legacy/`.
 
-[Unreleased]: https://github.com/Akulav/offline-password-manager/compare/v8.6.0...HEAD
-[8.6.0]: https://github.com/Akulav/offline-password-manager/releases/tag/v8.6.0
-[8.1.0]: https://github.com/Akulav/offline-password-manager/releases/tag/v8.1.0
-[8.0.0]: https://github.com/Akulav/offline-password-manager/blob/main/CHANGELOG.md#800---2026-11-03
+[Unreleased]: https://github.com/Akulav/seepass/compare/v8.6.1...HEAD
+[8.6.1]: https://github.com/Akulav/seepass/releases/tag/v8.6.1
+[8.6.0]: https://github.com/Akulav/seepass/releases/tag/v8.6.0
+[8.1.0]: https://github.com/Akulav/seepass/releases/tag/v8.1.0
+[8.0.0]: https://github.com/Akulav/seepass/blob/main/CHANGELOG.md#800---2026-11-03
