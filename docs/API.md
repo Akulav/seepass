@@ -66,7 +66,7 @@ Every field has its own default, so vaults written by older versions open: `test
 ## Saving
 
 Every save re-encrypts the whole payload with a **fresh random nonce** and writes it atomically: a new temporary
-sibling file (random name, created exclusively, mode 0600 on Linux/macOS), `fsync`, then a rename over the vault,
+sibling file (random name, created exclusively, mode 0600 on Linux), `fsync`, then a rename over the vault,
 made durable with `MoveFileExW(MOVEFILE_WRITE_THROUGH)` on Windows or an `fsync` of the folder elsewhere. A crash or
 power loss leaves the old vault or the new one, never half of each.
 
@@ -101,9 +101,9 @@ per-user app-data folders.
 |---|---|
 | `<path>` or `--vault <path>` | Open that vault file instead of the default (e.g. a vault on a USB stick) |
 | `--portable` | Keep data next to the program and never offer to install (same as `SEEPASS_PORTABLE` or `portable.txt`) |
-| `--here` | Linux/macOS: run without offering to install, this once |
+| `--here` | Linux: run without offering to install, this once |
 | `--installed` | Set by the setup / self-installer after a fresh install |
-| `--uninstall` | Linux/macOS: remove the installed app (Windows uses its uninstaller) |
+| `--uninstall` | Linux: remove the installed app (Windows uses its uninstaller) |
 
 ## Environment variables
 
@@ -120,9 +120,8 @@ SeePass never checks for updates itself; the names stay fixed anyway so links an
 
 | File | System |
 |---|---|
-| `SeePass-setup.exe` | Windows x64: Inno Setup; asks for the folder once, a newer setup reuses it |
-| `SeePass-linux-x64` | Linux x64: the program; it installs itself into a folder you pick, and a newer one updates it |
-| `SeePass-macos-arm64` | macOS Apple Silicon: the program; it installs itself as an `.app` |
-| `SHA256SUMS.txt` | SHA-256 of the three and of the source archives (`seepass-X.Y.Z.zip`, `.tar.gz`): check a download before trusting it with your passwords |
+| `seepass-X.Y.Z-windows-x64-setup.exe` | Windows x64: Inno Setup; asks for the folder once, a newer setup reuses it |
+| `seepass-X.Y.Z-linux-x64` | Linux x64: the program; it installs itself into a folder you pick, and a newer one updates it |
+| `seepass-X.Y.Z-SHA256SUMS.txt` | SHA-256 of both and of the source archives (`seepass-X.Y.Z.zip`, `.tar.gz`): check a download before trusting it with your passwords |
 
 How releases are made: [RELEASING.md](RELEASING.md).

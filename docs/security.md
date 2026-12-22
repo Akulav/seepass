@@ -96,9 +96,9 @@ both give "wrong master password, or the vault file is corrupted".
 
 Each save re-encrypts the whole payload with a fresh nonce, writes it to a
 new temporary sibling file (random name, created exclusively; mode 0600 on
-Linux/macOS), `fsync`s it, and renames it over the vault. The rename itself is
+Linux), `fsync`s it, and renames it over the vault. The rename itself is
 made durable: `MoveFileExW(MOVEFILE_WRITE_THROUGH)` on Windows, an `fsync` of the
-folder on Linux/macOS. A crash or power loss during a save leaves either the old
+folder on Linux. A crash or power loss during a save leaves either the old
 vault or the new one, never half of each. Before replacing the vault, the
 previous version is written to `vault.seepass.bak` the same atomic way. That copy
 is encrypted the same way.

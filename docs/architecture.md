@@ -14,7 +14,7 @@ src/
 ├── generator.rs    CSPRNG password generator + entropy estimate
 ├── strength.rs     zxcvbn wrapper, master-password policy
 ├── settings.rs     non-secret Settings (JSON) + AppPaths (in the install folder)
-├── install.rs      install folder, self-install (Linux/macOS)
+├── install.rs      install folder, self-install (Linux)
 ├── error.rs        Error enum (thiserror)
 ├── main.rs         window setup, CLI args
 └── ui/
@@ -82,5 +82,5 @@ Locking skips this on purpose: security beats convenience. Deleting uses
   `SEEPASS_UI_SNAPSHOTS=<dir>` each step is also rendered to PNG with wgpu.
   The README screenshots come from there.
 
-- CI runs clippy with `-D warnings`, rustfmt, and the tests on Windows, Linux
-  and macOS, and also checks the build without default features.
+- CI runs clippy with `-D warnings`, rustfmt, and the tests on Windows and
+  Linux, and also checks the build without default features.

@@ -47,7 +47,8 @@ cargo run --example demo_vault               # sample vault for screenshots / ma
 The convention shared by every Akulav app, in [docs/RELEASING.md](docs/RELEASING.md): SemVer, one version file,
 `CHANGELOG.md` with `## [X.Y.Z] - YYYY-MM-DD` sections, a release commit `vX.Y.Z: <summary>` tagged `vX.Y.Z`.
 Pushing the tag runs `.github/workflows/release.yml`: `ci.yml` again (its build jobs leave the release files as
-artifacts), then a release with exactly `SeePass-setup.exe`, `SeePass-linux-x64`, `SeePass-macos-arm64` and `SHA256SUMS.txt` (also covering the source archives).
+artifacts), then a release with `seepass-X.Y.Z-windows-x64-setup.exe`, `seepass-X.Y.Z-linux-x64` and
+`seepass-X.Y.Z-SHA256SUMS.txt` (also covering the source archives).
 A push to `main` only runs `ci.yml`. `bash .github/scripts/version.sh` (the same in every repository) checks the
 version file against the changelog; with a tag it prints that version's notes.
 SeePass has no updater (no network code), but the names stay fixed so links and scripts keep working.

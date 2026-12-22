@@ -7,6 +7,16 @@ section of the tagged version as that release's notes.
 
 ## [Unreleased]
 
+## [8.7.0] - 2026-12-22
+
+### Changed
+
+- Release files are named the same way in every Akulav project: `seepass-X.Y.Z-windows-x64-setup.exe`, `seepass-X.Y.Z-linux-x64` and `seepass-X.Y.Z-SHA256SUMS.txt`. SeePass never goes online, so nothing depends on the old names: run a newer setup or program to update, as before.
+
+### Removed
+
+- macOS builds: releases are for Windows and Linux only. Installed macOS copies keep working.
+
 ## [8.6.1] - 2026-12-21
 
 ### Added

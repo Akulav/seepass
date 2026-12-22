@@ -15,13 +15,14 @@ No cloud. No accounts. No telemetry. It never touches the network. One file per 
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=flat-square&logo=linux&logoColor=black)
-![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
+[Features](#-features) · [Getting started](#-getting-started) · [Your data](#-where-your-data-lives) · [Command line](#%EF%B8%8F-command-line) · [Docs](#-documentation)
+
 ### [⬇ Download the latest release](https://github.com/Akulav/seepass/releases/latest)
 
-<sub>Every version is a <a href="https://github.com/Akulav/seepass/releases">GitHub Release</a> with one file per system, its source archives (.zip, .tar.gz) and <code>SHA256SUMS.txt</code> with the SHA-256 checksum of each.</sub>
+<sub>Every version is a <a href="https://github.com/Akulav/seepass/releases">GitHub Release</a> with one file per system, its source archives (.zip, .tar.gz) and their SHA-256 checksums.</sub>
 
 <img src="docs/screenshots/details-dark.png" width="49%" alt="Entry page, dark theme: reused-password warning, strength pill, copy buttons">
 <img src="docs/screenshots/details-light.png" width="49%" alt="Entry page, light theme">
@@ -37,11 +38,10 @@ one.
 
 | Platform | File | Notes |
 | :-- | :-- | :-- |
-| 🪟 **Windows 10 / 11** (x64) | [`SeePass-setup.exe`](https://github.com/Akulav/seepass/releases/latest/download/SeePass-setup.exe) | Asks where to install. No admin rights needed. |
-| 🐧 **Linux** (x64) | [`SeePass-linux-x64`](https://github.com/Akulav/seepass/releases/latest/download/SeePass-linux-x64) | glibc 2.35+ (Ubuntu 22.04 or newer), X11 or Wayland |
-| 🍎 **macOS** (Apple Silicon) | [`SeePass-macos-arm64`](https://github.com/Akulav/seepass/releases/latest/download/SeePass-macos-arm64) | macOS 12+ |
+| 🪟 **Windows 10 / 11** (x64) | [`seepass-X.Y.Z-windows-x64-setup.exe`](https://github.com/Akulav/seepass/releases/latest) | Asks where to install. No admin rights needed. |
+| 🐧 **Linux** (x64) | [`seepass-X.Y.Z-linux-x64`](https://github.com/Akulav/seepass/releases/latest) | glibc 2.35+ (Ubuntu 22.04 or newer), X11 or Wayland |
 
-Every release also ships `SHA256SUMS.txt` so you can verify your download (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
+Every release also has `seepass-X.Y.Z-SHA256SUMS.txt`, so you can check your download (`sha256sum -c seepass-X.Y.Z-SHA256SUMS.txt --ignore-missing`).
 
 ## ✨ Features
 
@@ -87,29 +87,21 @@ Every release also ships `SHA256SUMS.txt` so you can verify your download (`sha2
 ## 🚀 Getting started
 
 ### Windows
-1. Download **`SeePass-setup.exe`** and run it.
+1. Download **`seepass-X.Y.Z-windows-x64-setup.exe`** and run it.
 2. Pick the install folder (default `%LOCALAPPDATA%\Programs\SeePass`, any folder you can write to works,
    e.g. `D:\Apps\SeePass`). It adds Start-menu and (optional) Desktop shortcuts and an entry in *Settings → Apps*.
-3. To update, run a newer `SeePass-setup.exe`: it installs into the same folder without asking.
+3. To update, run a newer setup: it installs into the same folder without asking.
 
 Uninstall from *Settings → Apps*. The uninstaller asks whether to delete your vault (default: keep it).
 
 ### Linux
 ```bash
-chmod +x SeePass-linux-x64
-./SeePass-linux-x64
+chmod +x seepass-*-linux-x64
+./seepass-*-linux-x64
 ```
 It asks for an install folder (default `~/.local/share/SeePass`), copies itself there and adds an app-menu entry with
 icon and a `seepass` terminal command. *Just run it* skips installing. Running a newer download later offers to update
 the installed copy in its folder. Uninstall with `seepass --uninstall`.
-
-### macOS (Apple Silicon)
-```bash
-chmod +x SeePass-macos-arm64
-xattr -d com.apple.quarantine SeePass-macos-arm64
-./SeePass-macos-arm64
-```
-It asks for an install folder (default `~/Applications/SeePass`) and creates `SeePass.app` there.
 
 > 💡 Want it portable, e.g. on a USB stick? Put an empty `portable.txt` next to the program (or start it with
 > `--portable`): it then keeps the vault next to itself and never offers to install.
@@ -133,9 +125,8 @@ from SeePass 7**), then update. Newer versions open that vault as it is.
 
 ## 📁 Where your data lives
 
-**In the install folder you chose**, next to the program. Nothing goes to `%APPDATA%`, `~/.local/share` or
-`~/Library/Application Support`. The folder is remembered (Windows: by the setup; Linux/macOS: in
-`~/.config/seepass/install-dir` or `~/Library/Application Support/seepass/install-dir`), so updates keep everything in
+**In the install folder you chose**, next to the program. Nothing goes to `%APPDATA%` or `~/.local/share`. The folder is remembered (Windows: by the setup; Linux: in
+`~/.config/seepass/install-dir`), so updates keep everything in
 place. A vault from SeePass 8.0 / 8.1 (`%APPDATA%\SeePass\data`, `~/.local/share/seepass`, …) is moved in on the first
 start of the installed copy, also when the install folder is on another drive. (A copy that is *not* installed keeps
 opening that old vault until you install it.)
@@ -154,7 +145,7 @@ opening that old vault until you install it.)
 | Flag | Meaning |
 | :-- | :-- |
 | `[--vault] <file>` | Open a specific vault file |
-| `--here` | Run without offering to install (Linux/macOS) |
+| `--here` | Run without offering to install (Linux) |
 | `--portable` | Keep the vault next to the program, never install |
 | `--uninstall` | Remove the installed app (Windows: starts the uninstaller) |
 
@@ -168,8 +159,8 @@ Releases follow the convention shared by every Akulav app ([docs/RELEASING.md](d
 1. Bump `version` in `Cargo.toml` and date its section in [`CHANGELOG.md`](CHANGELOG.md).
 2. Commit as `vX.Y.Z: …`, tag `vX.Y.Z` and push the commit and the tag.
 3. The tag runs [`release.yml`](.github/workflows/release.yml): the checks and builds in
-   [`ci.yml`](.github/workflows/ci.yml) run again, then a GitHub release is published with exactly `SeePass-setup.exe`, `SeePass-linux-x64` and `SeePass-macos-arm64`,
-   plus `SHA256SUMS.txt` (which also covers the source archives). The notes come from the changelog.
+   [`ci.yml`](.github/workflows/ci.yml) run again, then a GitHub release is published with `seepass-X.Y.Z-windows-x64-setup.exe`, `seepass-X.Y.Z-linux-x64`
+   and `seepass-X.Y.Z-SHA256SUMS.txt` (which also covers the source archives). The notes come from the changelog.
 
 SeePass never checks for updates by itself (it never touches the network): running a newer setup or binary updates the
 installed copy in its folder.
