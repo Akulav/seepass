@@ -28,6 +28,9 @@ Out of scope:
 - Shoulder-surfing and screen recording.
 - Copies the GUI toolkit (egui) makes of text while you type. These are not
   zeroized. They live only in process memory and are gone when the process exits.
+  What the toolkit *remembers* about a field is dropped: secret fields keep no undo
+  history, and the state of every text field is wiped on each screen change, so
+  Ctrl+Z on the lock screen brings nothing back.
 
 ## Cryptography
 
@@ -57,7 +60,7 @@ strong" never below 8.4's 256 MiB × 4).
 
 The chosen settings are written into the vault's header, as always, so a vault opens with
 the settings it was made with on any computer. A vault created on a slow machine keeps its
-cheaper settings until you use **Settings → General → Strengthen…**, which re-encrypts it
+cheaper settings until you use **Vault and backup → Strengthen**, which re-encrypts it
 with the same master password and this computer's settings (shown only when they are
 stronger). Opening a strongly tuned vault on a much slower computer takes proportionally
 longer.
@@ -101,7 +104,18 @@ made durable: `MoveFileExW(MOVEFILE_WRITE_THROUGH)` on Windows, an `fsync` of th
 folder on Linux. A crash or power loss during a save leaves either the old
 vault or the new one, never half of each. Before replacing the vault, the
 previous version is written to `vault.seepass.bak` the same atomic way. That copy
-is encrypted the same way.
+is encrypted the same way. When the key changes (a new master password, or
+Strengthen), the `.bak` is re-encrypted with the new key as well, so the old
+password opens neither file. Copies made elsewhere (backups, sync history) keep
+the password they were made with.
+
+If a save fails, the change is undone in memory too, so the app never shows
+something that isn't on disk. Before each save SeePass checks whether the file was
+changed by another window or a synced folder. Those changes are merged; if the
+file no longer opens with this key, the save is refused rather than overwriting it.
+
+Creating a vault where only a `.bak` is left moves that file to
+`vault.seepass.bak.old` instead of replacing it.
 
 Vaults written by older versions keep opening: `tests/compat.rs` opens a vault
 written by 8.4.0, saves it and opens it again on every test run.
@@ -134,8 +148,11 @@ Copying a secret stores a SHA-256 of what was copied. When the timer fires
 value**, so something you copied afterwards is left alone. The hash covers a
 random per-run salt plus the text, so it can't be looked up in a list of common
 passwords. On Windows, the copy is flagged to stay out of clipboard history
-(Win+V) and cloud clipboard sync. The clipboard is also cleared on lock and on
-exit.
+(Win+V) and cloud clipboard sync; on Linux, it carries the hint clipboard managers
+use to skip passwords. The clipboard is also cleared on lock and on exit. If another
+program holds the clipboard at that moment, SeePass tries again.
+
+This covers **every** copy, including Ctrl+C on text selected in a field.
 
 ## Locking
 
@@ -144,12 +161,23 @@ press Ctrl+L, and (by default) **as soon as the window is minimized**. Locking
 drops the unlocked vault, which wipes the key and every entry, and clears a
 secret you copied.
 
+The idle time is checked before new input counts as activity, so waking the
+computer after the time has passed locks the vault first. An entry with unsaved
+changes is saved, encrypted, as a separate "(draft)" entry before locking.
+
+## Website addresses
+
+An entry's website opens in the browser only if it is an `http` or `https`
+address. `file:` and the schemes of other programs are never launched, since an
+entry can come from a backup someone else made.
+
 ## Master password policy
 
 New master passwords need at least 10 characters and a
 [zxcvbn](https://github.com/dropbox/zxcvbn) score of 3 or higher ("strong").
 This rejects keyboard walks, dictionary words with digits stuck on, and the
-like, which character-class rules let through.
+like, which character-class rules let through. The same rule applies to the password
+of an exported backup.
 
 ## What 7.x did and why it changed
 

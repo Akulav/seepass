@@ -74,7 +74,10 @@ pub fn generate(opts: &GeneratorOptions) -> Option<Zeroizing<String>> {
         chars.push(pool[rng.gen_range(0..pool.len())]);
     }
     chars.shuffle(&mut rng);
-    Some(Zeroizing::new(chars.iter().collect()))
+    // Sized in advance: growing would leave unwiped pieces of the password behind.
+    let mut out = Zeroizing::new(String::with_capacity(length));
+    out.extend(chars.iter());
+    Some(out)
 }
 
 #[cfg(test)]

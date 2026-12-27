@@ -110,6 +110,7 @@ begin
       begin
         DeleteFile(AppDir + '\vault.seepass');
         DeleteFile(AppDir + '\vault.seepass.bak');
+        DeleteFile(AppDir + '\vault.seepass.bak.old');
         DeleteFile(AppDir + '\settings.json');
       end;
     RemoveDir(AppDir);

@@ -288,6 +288,19 @@ pub fn open(password: &str, file: &[u8]) -> Result<(MasterKey, Zeroizing<Vec<u8>
     Ok((key, Zeroizing::new(plaintext)))
 }
 
+/// Decrypt a vault file with a key that is already derived. Fails when the file was sealed with another
+/// password, salt or key-derivation settings.
+pub fn open_with(key: &MasterKey, file: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let header = parse_header(file)?;
+    if header.salt != key.salt || header.params != key.params {
+        return Err(Error::Decrypt);
+    }
+    XChaCha20Poly1305::new(key.key.as_ref().into())
+        .decrypt(XNonce::from_slice(&header.nonce), Payload { msg: &file[HEADER_LEN..], aad: &file[..HEADER_LEN] })
+        .map(Zeroizing::new)
+        .map_err(|_| Error::Decrypt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

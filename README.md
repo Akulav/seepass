@@ -24,8 +24,10 @@ No cloud. No accounts. No telemetry. It never touches the network. One file per 
 
 <sub>Every version is a <a href="https://github.com/Akulav/seepass/releases">GitHub Release</a> with one file per system, its source archives (.zip, .tar.gz) and their SHA-256 checksums.</sub>
 
-<img src="docs/screenshots/details-dark.png" width="49%" alt="Entry page, dark theme: reused-password warning, strength pill, copy buttons">
+<img src="docs/screenshots/details-dark.png" width="49%" alt="Entry page, dark theme: side bar, entry list, reused-password warning, copy buttons">
 <img src="docs/screenshots/details-light.png" width="49%" alt="Entry page, light theme">
+<img src="docs/screenshots/generator.png" width="49%" alt="Password generator">
+<img src="docs/screenshots/editor.png" width="49%" alt="Editing an entry, with the strength meter">
 
 </div>
 
@@ -60,7 +62,7 @@ Every release also has `seepass-X.Y.Z-SHA256SUMS.txt`, so you can check your dow
 ### 🗂️ Everything you'd expect
 - Add, edit, search, sort and delete entries, favorites pinned to the top, 10-second undo for deletes.
 - **Password generator** with an entropy readout and a zxcvbn **strength meter**.
-- Warns about **reused** passwords and ones unchanged for over a year.
+- **To check** lists **reused** passwords and ones unchanged for over a year.
 
 </td>
 </tr>
@@ -70,7 +72,7 @@ Every release also has `seepass-X.Y.Z-SHA256SUMS.txt`, so you can check your dow
 ### 📋 Safe by default
 - Copied secrets are wiped after 20 s and kept out of Windows clipboard history and cloud sync.
 - **Backups:** atomic saves, an automatic previous-version `.bak`, and encrypted backup export / merge.
-- Imports SeePass 7 vaults (`C:\PasswordManager` or its `data.zip`).
+- Unsaved changes survive locking, as a draft entry.
 
 </td>
 <td width="50%" valign="top">
@@ -78,7 +80,7 @@ Every release also has `seepass-X.Y.Z-SHA256SUMS.txt`, so you can check your dow
 ### 📁 One folder, yours
 - **You choose the install folder** once; SeePass and your encrypted vault live there.
 - A newer download updates the installed copy in place, in the same folder.
-- A single native Rust binary. Light and dark themes, full keyboard navigation.
+- A single native Rust binary. Light, dark or the system's theme, full keyboard navigation.
 
 </td>
 </tr>
@@ -108,7 +110,7 @@ the installed copy in its folder. Uninstall with `seepass --uninstall`.
 
 ### Using SeePass
 1. **First launch:** choose a master password. It cannot be recovered, so write it down somewhere safe.
-2. **Add entries** with **New** (Ctrl+N). The 🎲 button fills in a generated password.
+2. **Add entries** with **New** (Ctrl+N). The dice button next to the password fills in a generated one.
 3. **Copy** a username or password from an entry's page. The clipboard clears itself.
 4. **Lock** (Ctrl+L) when you step away, or let auto-lock do it.
 

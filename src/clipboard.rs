@@ -19,7 +19,13 @@ pub struct ClipboardGuard {
 struct Pending {
     digest: [u8; 32],
     clear_at: Option<Instant>,
+    /// How often another program was holding the clipboard when it was to be cleared.
+    tries: u32,
 }
+
+/// Another program can hold the clipboard for a moment: try again this much later, this many times.
+const RETRY: Duration = Duration::from_millis(250);
+const MAX_TRIES: u32 = 240;
 
 impl Default for ClipboardGuard {
     fn default() -> Self {
@@ -38,7 +44,7 @@ impl ClipboardGuard {
         let digest = self.digest(text);
         let cb = self.inner.as_mut().ok_or("clipboard is unavailable")?;
         set_text(cb, text).map_err(|e| e.to_string())?;
-        self.pending = Some(Pending { digest, clear_at: clear_after.map(|d| Instant::now() + d) });
+        self.pending = Some(Pending { digest, clear_at: clear_after.map(|d| Instant::now() + d), tries: 0 });
         Ok(())
     }
 
@@ -48,7 +54,8 @@ impl ClipboardGuard {
         let now = Instant::now();
         if now >= at {
             self.clear_if_ours();
-            None
+            // Still there when the clipboard was busy: come back for it.
+            self.pending.as_ref()?.clear_at.map(|at| at.saturating_duration_since(now))
         } else {
             Some(at - now)
         }
@@ -64,19 +71,31 @@ impl ClipboardGuard {
         self.pending.is_some()
     }
 
+    /// Clear the clipboard if it still holds what was copied here. When another program is holding the
+    /// clipboard right now, this stays pending and [`ClipboardGuard::tick`] tries again.
     pub fn clear_if_ours(&mut self) {
-        let Some(p) = self.pending.take() else { return };
+        let Some(mut p) = self.pending.take() else { return };
         let salt = self.salt;
         let Some(cb) = self.inner.as_mut() else { return };
-        let ours = cb.get_text().map(|t| salted(&salt, &zeroize::Zeroizing::new(t)) == p.digest).unwrap_or(false);
-        if ours {
-            let _ = cb.clear();
+        let done = match cb.get_text() {
+            Ok(t) => salted(&salt, &zeroize::Zeroizing::new(t)) != p.digest || cb.clear().is_ok(),
+            Err(e) => !worth_retrying(&e),
+        };
+        if !done && p.tries < MAX_TRIES {
+            p.tries += 1;
+            p.clear_at = Some(Instant::now() + RETRY);
+            self.pending = Some(p);
         }
     }
 
     fn digest(&self, text: &str) -> [u8; 32] {
         salted(&self.salt, text)
     }
+}
+
+/// Whether reading failed because the clipboard was busy, not because something else is on it.
+fn worth_retrying(e: &arboard::Error) -> bool {
+    !matches!(e, arboard::Error::ContentNotAvailable | arboard::Error::ConversionFailure)
 }
 
 fn salted(salt: &[u8; 32], text: &str) -> [u8; 32] {
@@ -88,7 +107,14 @@ fn salted(salt: &[u8; 32], text: &str) -> [u8; 32] {
 
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
-        self.clear_if_ours();
+        // Last chance: wait for a busy clipboard, but not for long.
+        for _ in 0..10 {
+            self.clear_if_ours();
+            if self.pending.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 }
 
@@ -99,7 +125,14 @@ fn set_text(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Erro
     cb.set().exclude_from_history().exclude_from_cloud().text(text)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn set_text(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
+    // Tells clipboard managers (Klipper and others) not to remember it.
+    use arboard::SetExtLinux;
+    cb.set().exclude_from_history().text(text)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn set_text(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
     cb.set_text(text)
 }
@@ -115,5 +148,11 @@ mod tests {
         assert_eq!(a.digest("hunter2"), a.digest("hunter2"));
         let plain: [u8; 32] = Sha256::digest(b"hunter2").into();
         assert_ne!(a.digest("hunter2"), plain);
+    }
+
+    #[test]
+    fn a_busy_clipboard_is_tried_again() {
+        assert!(worth_retrying(&arboard::Error::ClipboardOccupied));
+        assert!(!worth_retrying(&arboard::Error::ContentNotAvailable));
     }
 }

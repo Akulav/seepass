@@ -24,8 +24,9 @@ cargo run --example demo_vault               # sample vault for screenshots / ma
 - `tests/compat.rs` + `tests/fixtures/vault-8.4.0.seepass` — a vault from 8.4.0 must keep opening
 - `src/generator.rs`, `src/strength.rs` — password generator and strength meter
 - `src/settings.rs`, `src/install.rs`, `src/error.rs`, `src/lib.rs`, `src/main.rs`
-- `src/ui/` — eframe app: `lock.rs`, `vault_view.rs`, `dialogs.rs`, `clipboard.rs`, `install_prompt.rs`, `task.rs`,
-  `widgets.rs`, `tests.rs`
+- `src/ui/` — eframe app: `mod.rs` (state, locking, copies), `lock.rs`, `vault_view.rs` (side bar, list), `entry.rs`
+  (details, editor), `pages.rs`, `dialogs.rs`, `install_prompt.rs`, `task.rs`, `theme.rs`, `icons.rs`, `widgets.rs`,
+  `tests.rs`
 - `installer/seepass.iss` — Inno Setup script. **Never change its AppId.**
 
 ## Security rules
@@ -35,10 +36,11 @@ cargo run --example demo_vault               # sample vault for screenshots / ma
 - Never log, print, or put in an error message any password, master key, or decrypted field. Zeroize secrets.
 - **No network code at all.** SeePass doesn't even check for updates: running a newer download is the update
   (`src/install.rs`). Don't add HTTP dependencies.
-- Clipboard copies of secrets must keep their auto-clear.
+- Clipboard copies of secrets must keep their auto-clear. All copies, egui's own included, go through `ClipboardGuard`.
+- Secret text fields keep no undo history, and text-field state is wiped on every screen change.
 - Tests use generated throwaway vaults only; never commit a real vault.
-- Look: the tokens shared by Akulav's apps (AutoNode's `app.css`: `#0a0c11`/`#f4f6fa`, accent `#2d6fe8`, 10/16 px
-  radii), dark/light, Segoe UI from the Windows fonts folder, in `src/ui/widgets.rs`.
+- Look: the design language of the fast-apps suite (`#0a0c11`/`#f3f5f9`, accent `#2d6fe8`, flat borderless cards, side
+  bar, line icons), dark/light, Segoe UI from the Windows fonts folder, in `src/ui/theme.rs`.
 - The window stays egui with the system title bar. GPUI was considered (2026-11) and **not** adopted: gpui 0.2.2
   links a full HTTP/TLS client (`zed-reqwest`) into the binary, which the "no network code" rule forbids.
 

@@ -7,6 +7,42 @@ section of the tagged version as that release's notes.
 
 ## [Unreleased]
 
+## [8.8.0] - 2026-12-27
+
+### Security
+
+- The master password could be brought back on the lock screen with Ctrl+Z and read with the eye button, because the text field kept an undo history. Secret fields keep none now, and what fields remember is wiped on every screen change.
+- After changing the master password (or strengthening the vault), the previous version in `vault.seepass.bak` still opened with the old password. It is re-encrypted too now.
+- Auto-lock could be skipped after the computer woke up: the first mouse move counted as activity before the idle time was checked.
+- Text copied with Ctrl+C from a field or a selection was never cleared and reached the Windows clipboard history. Every copy goes through the same timed, private clipboard now.
+- If another program was using the clipboard when a copied password was due to be cleared, it stayed there. SeePass tries again until it works.
+- The button that opens an entry's website only opens `http` and `https` addresses, not files or other programs.
+- A backup needs a password as strong as a master password (it was: any 10 characters), and backups of old vaults use this computer's stronger key settings.
+- Updated `serde_json` and `url`, which had published advisories.
+
+### Added
+
+- A side bar with All entries, Favorites and To check (reused or old passwords), the generator, vault and backup, settings and about.
+- Theme: follow the system, light or dark.
+- When the vault file is missing but its previous version is there, the first screen offers to restore it.
+
+### Changed
+
+- A completely new look, the one of the fast-apps suite: flat cards, a side bar, line icons, a title bar in the app's colour.
+- Locking or closing with an unsaved entry keeps the changes as a separate "(draft)" entry instead of dropping them.
+- When another window or a synced folder changed the vault file, the changes are merged. If its master password was changed there, SeePass refuses to overwrite it.
+
+### Fixed
+
+- When a save failed, the app went on as if it had worked: a deleted entry stayed gone and a new master password looked active. The change is undone now and the error is shown.
+- Creating a vault next to a leftover `vault.seepass.bak` replaced that last copy. It is kept as `vault.seepass.bak.old`.
+- A backup could be exported over the open vault itself.
+- Ctrl+C copies the selected entry's password, as documented.
+- Esc with unsaved changes asks before discarding, and Enter on a focused Cancel button cancels instead of deleting.
+- The dark theme on a light Windows showed partly light controls.
+- A wrong current master password says so, instead of "key derivation failed".
+- Linux: an install folder with a `%` in its name works in the app menu.
+
 ## [8.7.0] - 2026-12-22
 
 ### Changed

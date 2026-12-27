@@ -29,7 +29,7 @@ const ICON_PNG: &[u8] = include_bytes!("../assets/seepass-256.png");
 /// Present in every install folder; holds the installed version.
 pub const MARKER: &str = ".seepass-install";
 /// Everything SeePass keeps in its folder. Deleting data removes these and nothing else.
-pub const DATA_ENTRIES: &[&str] = &["vault.seepass.bak", "vault.seepass", "settings.json"];
+pub const DATA_ENTRIES: &[&str] = &["vault.seepass.bak", "vault.seepass.bak.old", "vault.seepass", "settings.json"];
 /// `SEEPASS_HOME` overrides the data folder, `SEEPASS_PORTABLE` keeps data next to the program.
 pub const ENV_DATA_DIR: &str = "SEEPASS_HOME";
 const ENV_PORTABLE: &str = "SEEPASS_PORTABLE";
@@ -468,6 +468,10 @@ mod platform {
             if matches!(c, '"' | '`' | '$' | '\\') {
                 out.push('\\');
             }
+            // "%" starts a field code (%u, %f) and is written twice.
+            if c == '%' {
+                out.push('%');
+            }
             out.push(c);
         }
         out.push('"');
@@ -594,6 +598,7 @@ mod tests {
     #[test]
     fn unix_files() {
         assert_eq!(platform::exec_quote(Path::new("/a b/$x")), r#""/a b/\$x""#);
+        assert_eq!(platform::exec_quote(Path::new("/50%u")), r#""/50%%u""#);
         let i = platform::icns();
         assert_eq!(&i[..4], b"icns");
         assert_eq!(u32::from_be_bytes(i[4..8].try_into().unwrap()) as usize, i.len());

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::{self, KdfParams, MasterKey};
@@ -69,6 +70,22 @@ impl Entry {
         [&self.title, &self.username, &self.url, &self.notes]
             .iter()
             .any(|f| Zeroizing::new(f.to_lowercase()).contains(q.as_str()))
+    }
+
+    /// The website as an address that is safe to hand to the browser: http or https only. An entry can come
+    /// from somebody else's backup, and `file:` or an app's own scheme would start programs.
+    pub fn web_address(&self) -> Option<String> {
+        let url = self.url.trim();
+        if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
+        match url.split_once("://") {
+            Some((scheme, rest)) => {
+                let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+                (web && !rest.is_empty()).then(|| url.to_string())
+            }
+            None => Some(format!("https://{url}")),
+        }
     }
 }
 
@@ -133,6 +150,9 @@ pub struct Vault {
     path: PathBuf,
     key: MasterKey,
     data: VaultData,
+    /// SHA-256 of the vault file as this window last read or wrote it, to notice changes made elsewhere.
+    on_disk: Option<[u8; 32]>,
+    revision: u64,
 }
 
 impl Vault {
@@ -142,19 +162,32 @@ impl Vault {
         if path.exists() {
             return Err(Error::AlreadyExists(path.display().to_string()));
         }
-        let vault = Self { path, key: MasterKey::derive_new(password, params)?, data: VaultData::default() };
+        // A copy without its vault may be all that is left of the old one. The first saves here would
+        // replace it, so it steps aside.
+        let copy = backup_path(&path);
+        if copy.exists() {
+            replace_durably(&copy, &set_aside_path(&path))?;
+        }
+        let key = MasterKey::derive_new(password, params)?;
+        let mut vault = Self { path, key, data: VaultData::default(), on_disk: None, revision: 0 };
         vault.save()?;
         Ok(vault)
     }
 
     pub fn unlock(path: impl Into<PathBuf>, password: &str) -> Result<Self> {
         let path = path.into();
-        let (key, data) = read_sealed(&path, password)?;
-        Ok(Self { path, key, data })
+        let bytes = fs::read(&path)?;
+        let (key, data) = open_sealed(&bytes, password)?;
+        Ok(Self { path, key, data, on_disk: Some(fingerprint(&bytes)), revision: 0 })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Goes up with every change, so that what is worked out from the entries can be kept until then.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn kdf_params(&self) -> KdfParams {
@@ -175,7 +208,7 @@ impl Vault {
             entry.id = new_id();
         }
         entry.updated = now();
-        match self.data.entries.iter_mut().find(|e| e.id == entry.id) {
+        self.change(|data| match data.entries.iter_mut().find(|e| e.id == entry.id) {
             Some(existing) => {
                 if existing.password != entry.password {
                     entry.password_changed = entry.updated;
@@ -186,21 +219,51 @@ impl Vault {
                 if entry.password_changed == 0 {
                     entry.password_changed = entry.updated;
                 }
-                self.data.entries.push(entry);
+                data.entries.push(entry);
             }
+        })
+    }
+
+    /// Change the entries and save. All or nothing: if saving fails, the entries in memory are what they
+    /// were, so nothing looks saved (or deleted) that isn't.
+    fn change<T>(&mut self, edit: impl FnOnce(&mut VaultData) -> T) -> Result<T> {
+        let before = self.snapshot();
+        let result = self.take_in_changes().and_then(|()| {
+            let out = edit(&mut self.data);
+            self.save().map(|()| out)
+        });
+        if result.is_err() {
+            self.data = before;
         }
-        self.save()
+        result
+    }
+
+    /// Another SeePass window or a synced folder may have changed the file since it was read. Bring those
+    /// changes in instead of writing over them. An entry deleted there but still open here stays.
+    fn take_in_changes(&mut self) -> Result<()> {
+        let bytes = match fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if self.on_disk == Some(fingerprint(&bytes)) {
+            return Ok(());
+        }
+        let plaintext = crypto::open_with(&self.key, &bytes).map_err(|_| Error::ChangedElsewhere)?;
+        merge_into(&mut self.data, serde_json::from_slice(&plaintext)?);
+        Ok(())
     }
 
     pub fn set_favorite(&mut self, id: &str, favorite: bool) -> Result<()> {
-        if let Some(e) = self.data.entries.iter_mut().find(|e| e.id == id) {
-            if e.favorite != favorite {
+        if self.get(id).is_none_or(|e| e.favorite == favorite) {
+            return Ok(());
+        }
+        self.change(|data| {
+            if let Some(e) = data.entries.iter_mut().find(|e| e.id == id) {
                 e.favorite = favorite;
                 e.updated = now();
-                return self.save();
             }
-        }
-        Ok(())
+        })
     }
 
     /// How many *other* entries use the same (non-empty) password as `id`.
@@ -220,8 +283,7 @@ impl Vault {
     /// original timestamps.
     pub fn restore(&mut self, entry: Entry) -> Result<()> {
         if self.get(&entry.id).is_none() {
-            self.data.entries.push(entry);
-            self.save()?;
+            self.change(|data| data.entries.push(entry))?;
         }
         Ok(())
     }
@@ -232,10 +294,10 @@ impl Vault {
 
     /// Delete an entry and hand it back (for undo).
     pub fn remove(&mut self, id: &str) -> Result<Option<Entry>> {
-        let Some(pos) = self.data.entries.iter().position(|e| e.id == id) else { return Ok(None) };
-        let entry = self.data.entries.remove(pos);
-        self.save()?;
-        Ok(Some(entry))
+        if self.get(id).is_none() {
+            return Ok(None);
+        }
+        self.change(|data| data.entries.iter().position(|e| e.id == id).map(|pos| data.entries.remove(pos)))
     }
 
     /// Re-key the vault with a new master password (and a fresh salt).
@@ -244,9 +306,24 @@ impl Vault {
     }
 
     /// Re-key with a key derived elsewhere (e.g. on a worker thread).
+    ///
+    /// The previous version (`.bak`) is re-encrypted too: the old password must not open anything any more.
+    /// If saving fails, the vault keeps its old key, in memory as on the disk.
     pub fn set_key(&mut self, key: MasterKey) -> Result<()> {
-        self.key = key;
-        self.save()
+        let before = self.snapshot();
+        self.take_in_changes()?;
+        let old = std::mem::replace(&mut self.key, key);
+        if let Err(e) = self.save() {
+            self.key = old;
+            self.data = before;
+            return Err(e);
+        }
+        let copy = backup_path(&self.path);
+        let resealed = to_json(&self.data).and_then(|json| atomic_write(&copy, &self.key.seal(&json)));
+        if resealed.is_err() && fs::remove_file(&copy).is_err() && copy.exists() {
+            return Err(Error::OldCopyLeft(copy.display().to_string()));
+        }
+        Ok(())
     }
 
     /// Check `password` against what is on disk without touching this vault.
@@ -272,28 +349,15 @@ impl Vault {
 
     /// Merge entries from another vault. Unknown ids are added; for known ids
     /// the more recently updated copy wins.
-    pub fn merge(&mut self, mut other: VaultData) -> Result<MergeReport> {
-        let mut report = MergeReport::default();
-        for incoming in other.entries.drain(..) {
-            match self.data.entries.iter_mut().find(|e| e.id == incoming.id) {
-                None => {
-                    self.data.entries.push(incoming);
-                    report.added += 1;
-                }
-                Some(existing) if incoming.updated > existing.updated => {
-                    *existing = incoming;
-                    report.updated += 1;
-                }
-                Some(_) => report.unchanged += 1,
-            }
+    pub fn merge(&mut self, other: VaultData) -> Result<MergeReport> {
+        let news = other.entries.iter().any(|i| self.get(&i.id).is_none_or(|e| i.updated > e.updated));
+        if !news {
+            return Ok(MergeReport { unchanged: other.entries.len(), ..Default::default() });
         }
-        if report.added + report.updated > 0 {
-            self.save()?;
-        }
-        Ok(report)
+        self.change(|data| merge_into(data, other))
     }
 
-    pub fn save(&self) -> Result<()> {
+    fn save(&mut self) -> Result<()> {
         let json = to_json(&self.data)?;
         let sealed = self.key.seal(&json);
         // Keep the previous generation around in case something goes wrong between now and the
@@ -302,8 +366,48 @@ impl Vault {
         if let Ok(previous) = fs::read(&self.path) {
             let _ = atomic_write(&backup_path(&self.path), &previous);
         }
-        atomic_write(&self.path, &sealed)
+        atomic_write(&self.path, &sealed)?;
+        self.on_disk = Some(fingerprint(&sealed));
+        self.revision += 1;
+        Ok(())
     }
+}
+
+fn fingerprint(file: &[u8]) -> [u8; 32] {
+    Sha256::digest(file).into()
+}
+
+fn merge_into(data: &mut VaultData, mut other: VaultData) -> MergeReport {
+    let mut report = MergeReport::default();
+    for incoming in other.entries.drain(..) {
+        match data.entries.iter_mut().find(|e| e.id == incoming.id) {
+            None => {
+                data.entries.push(incoming);
+                report.added += 1;
+            }
+            Some(existing) if incoming.updated > existing.updated => {
+                *existing = incoming;
+                report.updated += 1;
+            }
+            Some(_) => report.unchanged += 1,
+        }
+    }
+    report
+}
+
+/// Whether `dest` is the vault at `path` or one of the copies SeePass keeps next to it. A backup must not be
+/// written over those: it has a password of its own.
+pub fn is_own_file(path: &Path, dest: &Path) -> bool {
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    [path.to_path_buf(), backup_path(path), set_aside_path(path)].iter().any(|p| real(p) == real(dest))
+}
+
+/// Bring back the vault from its automatic copy when the vault file itself is gone.
+pub fn restore_previous(path: &Path) -> Result<()> {
+    if path.exists() {
+        return Err(Error::AlreadyExists(path.display().to_string()));
+    }
+    atomic_write(path, &fs::read(backup_path(path))?)
 }
 
 /// See [`Vault::export_backup`].
@@ -314,8 +418,11 @@ pub fn write_backup(dest: &Path, password: &str, params: KdfParams, data: &Vault
 }
 
 fn read_sealed(path: &Path, password: &str) -> Result<(MasterKey, VaultData)> {
-    let bytes = fs::read(path)?;
-    let (key, plaintext) = crypto::open(password, &bytes)?;
+    open_sealed(&fs::read(path)?, password)
+}
+
+fn open_sealed(bytes: &[u8], password: &str) -> Result<(MasterKey, VaultData)> {
+    let (key, plaintext) = crypto::open(password, bytes)?;
     let data: VaultData = serde_json::from_slice(&plaintext)?;
     Ok((key, data))
 }
@@ -324,6 +431,13 @@ fn read_sealed(path: &Path, password: &str) -> Result<(MasterKey, VaultData)> {
 pub fn backup_path(path: &Path) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(".bak");
+    PathBuf::from(p)
+}
+
+/// Where a leftover `.bak` goes when a new vault is made in its place, `<vault>.bak.old`.
+pub fn set_aside_path(path: &Path) -> PathBuf {
+    let mut p = backup_path(path).into_os_string();
+    p.push(".old");
     PathBuf::from(p)
 }
 
@@ -400,7 +514,7 @@ fn replace_durably(from: &Path, to: &Path) -> std::io::Result<()> {
 /// overwriting them in place gives no real guarantee on SSDs or journaling
 /// filesystems anyway.
 pub fn destroy(path: &Path) -> Result<()> {
-    for p in [path.to_path_buf(), backup_path(path)] {
+    for p in [path.to_path_buf(), backup_path(path), set_aside_path(path)] {
         match fs::remove_file(&p) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -492,6 +606,105 @@ mod tests {
         v.change_password("new", P).unwrap();
         assert!(Vault::unlock(&path, "old").is_err());
         assert_eq!(Vault::unlock(&path, "new").unwrap().entries().len(), 1);
+    }
+
+    #[test]
+    fn the_old_password_opens_nothing_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v");
+        let mut v = Vault::create(&path, "old", P).unwrap();
+        v.upsert(entry("x", "y")).unwrap();
+        v.change_password("new", P).unwrap();
+        assert!(Vault::unlock(backup_path(&path), "old").is_err(), "the .bak must not keep the old password");
+        assert_eq!(Vault::unlock(backup_path(&path), "new").unwrap().entries().len(), 1);
+    }
+
+    /// Makes saving fail: a folder can't be replaced by a file.
+    fn block(path: &Path) {
+        fs::remove_file(path).unwrap();
+        fs::create_dir(path).unwrap();
+        fs::write(path.join("x"), b"x").unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_changes_nothing_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v");
+        let mut v = Vault::create(&path, "m", P).unwrap();
+        let e = entry("keep", "1");
+        v.upsert(e.clone()).unwrap();
+        let good = fs::read(&path).unwrap();
+        block(&path);
+        assert!(v.remove(&e.id).is_err());
+        assert!(v.upsert(entry("new", "2")).is_err());
+        assert!(v.set_favorite(&e.id, true).is_err());
+        assert!(v.change_password("other", P).is_err());
+        assert_eq!(v.entries(), std::slice::from_ref(v.get(&e.id).unwrap()));
+        assert!(!v.entries()[0].favorite);
+        // The disk is back: the vault is still under the old password.
+        fs::remove_dir_all(&path).unwrap();
+        fs::write(&path, good).unwrap();
+        v.set_favorite(&e.id, true).unwrap();
+        assert!(Vault::unlock(&path, "m").unwrap().entries()[0].favorite);
+    }
+
+    #[test]
+    fn two_windows_do_not_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v");
+        let mut a = Vault::create(&path, "m", P).unwrap();
+        let mut b = Vault::unlock(&path, "m").unwrap();
+        a.upsert(entry("from a", "1")).unwrap();
+        b.upsert(entry("from b", "2")).unwrap();
+        assert_eq!(b.entries().len(), 2);
+        assert_eq!(Vault::unlock(&path, "m").unwrap().entries().len(), 2);
+        // After a password change elsewhere, the old key must not write the vault back.
+        b.change_password("n", P).unwrap();
+        assert!(matches!(a.upsert(entry("late", "3")), Err(Error::ChangedElsewhere)));
+        assert_eq!(Vault::unlock(&path, "n").unwrap().entries().len(), 2);
+    }
+
+    #[test]
+    fn a_leftover_copy_survives_a_new_vault_and_can_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v");
+        let mut v = Vault::create(&path, "m", P).unwrap();
+        v.upsert(entry("a", "1")).unwrap();
+        v.upsert(entry("b", "1")).unwrap();
+        fs::remove_file(&path).unwrap();
+        restore_previous(&path).unwrap();
+        assert_eq!(Vault::unlock(&path, "m").unwrap().entries().len(), 1);
+        assert!(restore_previous(&path).is_err(), "never over an existing vault");
+
+        fs::remove_file(&path).unwrap();
+        let mut new = Vault::create(&path, "n", P).unwrap();
+        new.upsert(entry("c", "1")).unwrap();
+        assert_eq!(Vault::unlock(set_aside_path(&path), "m").unwrap().entries().len(), 1);
+    }
+
+    #[test]
+    fn a_backup_never_goes_over_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v");
+        Vault::create(&path, "m", P).unwrap();
+        assert!(is_own_file(&path, &path));
+        assert!(is_own_file(&path, &dir.path().join(".").join("v")));
+        assert!(is_own_file(&path, &backup_path(&path)));
+        assert!(!is_own_file(&path, &dir.path().join("backup")));
+    }
+
+    #[test]
+    fn only_web_addresses_are_opened() {
+        let of = |url: &str| {
+            let mut e = Entry::new();
+            e.url = url.into();
+            e.web_address()
+        };
+        assert_eq!(of("github.com").as_deref(), Some("https://github.com"));
+        assert_eq!(of(" HTTP://nas.local ").as_deref(), Some("HTTP://nas.local"));
+        for bad in ["", "file:///C:/Windows/System32/calc.exe", "ms-settings://x", "smb://host/x", "a b", "https://"] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
     }
 
     #[test]

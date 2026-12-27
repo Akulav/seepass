@@ -14,6 +14,15 @@ pub enum Error {
     BadKdfParams,
     #[error("a vault already exists at {0}")]
     AlreadyExists(String),
+    #[error("that is not the current master password")]
+    WrongPassword,
+    #[error(
+        "the vault file was changed outside this window and can no longer be opened with this password; \
+         lock SeePass and unlock it again"
+    )]
+    ChangedElsewhere,
+    #[error("the password was changed, but the old copy {0} still opens with the previous one: delete it yourself")]
+    OldCopyLeft(String),
     #[error("key derivation failed: {0}")]
     Kdf(String),
     #[error("I/O error: {0}")]

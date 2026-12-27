@@ -1,604 +1,557 @@
-use std::time::{Duration, Instant};
+//! The pieces every screen is made of, after `crates/common/src/page.rs` of Fast Apps: flat rounded boxes, cards
+//! with a title, an explanation and a control, side bar rows and line symbols.
 
-use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, Stroke, TextStyle};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::text_edit::TextEditState;
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Galley, Id, Rect, Response, Sense, Stroke, StrokeKind,
+    TextEdit, Ui, UiBuilder, WidgetInfo, WidgetType,
+};
+use std::sync::Arc;
+
 use seepass::strength;
 
-use super::Shared;
+use super::icons::{self, Icon};
+use super::theme::{dim, regular, semibold, theme, Theme};
 
-/// The accent shared by Akulav's apps (`--accent #2d6fe8`): the main button's fill (white text) in both themes.
-pub const ACCENT: Color32 = Color32::from_rgb(0x2d, 0x6f, 0xe8);
-const ACCENT_HOVER: Color32 = Color32::from_rgb(0x3f, 0x7d, 0xf0);
-/// Status colours (between the light and dark tokens, so they read on both themes).
-pub const DANGER: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
-pub const WARNING: Color32 = Color32::from_rgb(0xe0, 0x8a, 0x00);
-pub const SUCCESS: Color32 = Color32::from_rgb(0x2f, 0xb0, 0x5a);
+/// Height of buttons and fields.
+pub const CONTROL: f32 = 34.0;
+/// Corners of buttons and fields, and of cards.
+const R_CONTROL: u8 = 9;
+pub const R_CARD: u8 = 12;
 
-/// Control radius and card radius (AutoNode tokens).
-pub const R_CONTROL: u8 = 10;
-pub const R_CARD: u8 = 16;
-/// Height of every button and field, so rows line up.
-pub const CONTROL_H: f32 = 34.0;
-
-/// Avatar colours, picked by hashing the entry title (muted, so they sit quietly on both themes).
-const AVATAR_COLORS: [Color32; 8] = [
-    Color32::from_rgb(0x7c, 0x6c, 0xf0),
-    Color32::from_rgb(0xd9, 0x6a, 0xa0),
-    Color32::from_rgb(0xe0, 0x7a, 0x5f),
-    Color32::from_rgb(0x2d, 0x6f, 0xe8),
-    Color32::from_rgb(0x1f, 0x9e, 0xd8),
-    Color32::from_rgb(0x2a, 0xa1, 0x8f),
-    Color32::from_rgb(0x4f, 0xa8, 0x5c),
-    Color32::from_rgb(0xd8, 0x92, 0x2a),
-];
-
-/// The colour tokens of one theme.
-#[derive(Clone, Copy)]
-pub struct Palette {
-    /// Window background.
-    pub base: Color32,
-    /// Cards, side bar, top bar.
-    pub surface: Color32,
-    /// Buttons and inputs at rest.
-    pub control: Color32,
-    pub hover: Color32,
-    pub border: Color32,
-    pub text: Color32,
-    pub muted: Color32,
-    /// The accent as text / outline on this theme.
-    pub accent: Color32,
-    /// Selected row fill.
-    pub selected: Color32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The one main action.
+    Accent,
+    Plain,
+    Danger,
 }
 
-pub fn palette(dark: bool) -> Palette {
-    if dark {
-        Palette {
-            base: Color32::from_rgb(0x0a, 0x0c, 0x11),
-            surface: Color32::from_rgb(0x11, 0x14, 0x1b),
-            control: Color32::from_rgb(0x19, 0x1d, 0x26),
-            hover: Color32::from_rgb(0x22, 0x27, 0x32),
-            border: Color32::from_rgb(0x22, 0x27, 0x31),
-            text: Color32::from_rgb(0xe6, 0xe9, 0xef),
-            muted: Color32::from_rgb(0x8b, 0x93, 0xa5),
-            accent: Color32::from_rgb(0x5b, 0x9d, 0xff),
-            selected: Color32::from_rgb(0x17, 0x2a, 0x4d),
-        }
+fn round_box(ui: &Ui, area: Rect, radius: u8, fill: Color32) {
+    ui.painter().rect_filled(area, CornerRadius::same(radius), fill);
+}
+
+fn outline(ui: &Ui, area: Rect, radius: u8, line: Color32) {
+    let stroke = Stroke::new(1.0_f32, line);
+    ui.painter().rect_stroke(area, CornerRadius::same(radius), stroke, StrokeKind::Inside);
+}
+
+/// Shows where the keyboard is.
+fn ring(ui: &Ui, r: &Response, radius: u8) {
+    if r.has_focus() {
+        outline(ui, r.rect.expand(2.0), radius + 2, theme(ui).dim);
+    }
+}
+
+/// One line of text, cut with "…" where it doesn't fit.
+fn one_line(ui: &Ui, text: &str, font: FontId, ink: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, ink);
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
+/// A line of text inside `area`, in the middle of its height.
+fn line_in(ui: &Ui, text: &str, font: FontId, ink: Color32, area: Rect, align: egui::Align) -> f32 {
+    let g = one_line(ui, text, font, ink, area.width());
+    let width = g.size().x;
+    let x = match align {
+        egui::Align::Min => area.left(),
+        egui::Align::Center => area.center().x - width / 2.0,
+        egui::Align::Max => area.right() - width,
+    };
+    ui.painter().galley(pos2(x, area.center().y - g.size().y / 2.0), g, ink);
+    width
+}
+
+fn pressable(r: Response) -> Response {
+    if r.enabled() {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
-        Palette {
-            base: Color32::from_rgb(0xf4, 0xf6, 0xfa),
-            surface: Color32::WHITE,
-            control: Color32::from_rgb(0xf1, 0xf3, 0xf8),
-            hover: Color32::from_rgb(0xe6, 0xe9, 0xf0),
-            border: Color32::from_rgb(0xe0, 0xe4, 0xec),
-            text: Color32::from_rgb(0x12, 0x16, 0x20),
-            muted: Color32::from_rgb(0x6a, 0x73, 0x86),
-            accent: ACCENT,
-            selected: Color32::from_rgb(0xe3, 0xed, 0xfd),
-        }
+        r
     }
 }
 
-/// The palette of the theme currently in use.
-pub fn pal(ui: &egui::Ui) -> Palette {
-    palette(ui.visuals().dark_mode)
-}
-
-/// The look shared by Akulav's apps (tokens from `auto-node/public/app.css`), dark or light: blue-black or
-/// blue-grey layers with hairline borders, 10 px controls, 16 px cards and dialogs, Segoe UI.
-pub fn apply_style(ctx: &egui::Context, dark: bool) {
-    let p = palette(dark);
-    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    v.panel_fill = p.base;
-    v.window_fill = p.surface;
-    v.extreme_bg_color = p.base;
-    v.faint_bg_color = p.surface;
-    v.code_bg_color = p.control;
-    v.window_stroke = Stroke::new(1.0_f32, p.border);
-    v.override_text_color = None;
-    for (w, fill, stroke, fg) in [
-        (&mut v.widgets.noninteractive, p.surface, p.border, p.text),
-        (&mut v.widgets.inactive, p.control, p.border, p.text),
-        (&mut v.widgets.hovered, p.hover, p.border, p.text),
-        (&mut v.widgets.active, p.hover, p.accent, p.text),
-        (&mut v.widgets.open, p.hover, p.border, p.text),
-    ] {
-        w.bg_fill = fill;
-        w.weak_bg_fill = fill;
-        w.bg_stroke = Stroke::new(1.0_f32, stroke);
-        w.fg_stroke = Stroke::new(1.5_f32, fg);
-        w.corner_radius = CornerRadius::same(R_CONTROL);
-        w.expansion = 0.0;
-    }
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
-    v.selection.bg_fill = if dark { Color32::from_rgb(0x1f, 0x3f, 0x7a) } else { Color32::from_rgb(0xc9, 0xdb, 0xfa) };
-    v.selection.stroke = Stroke::new(1.0_f32, p.accent);
-    v.hyperlink_color = p.accent;
-    v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
-    v.window_shadow = egui::Shadow {
-        offset: [0, 12],
-        blur: 32,
-        spread: 0,
-        color: Color32::from_black_alpha(if dark { 120 } else { 40 }),
+/// A button; `width` 0 fits the text.
+pub fn button(ui: &mut Ui, icon: Option<Icon>, text: &str, kind: Kind, width: f32) -> Response {
+    let t = theme(ui);
+    let ink = match kind {
+        Kind::Accent => t.on_accent,
+        Kind::Plain => t.text,
+        Kind::Danger => t.bad,
     };
-    v.popup_shadow = egui::Shadow {
-        offset: [0, 6],
-        blur: 16,
-        spread: 0,
-        color: Color32::from_black_alpha(if dark { 90 } else { 30 }),
-    };
-    v.window_corner_radius = CornerRadius::same(R_CARD);
-    v.menu_corner_radius = CornerRadius::same(R_CONTROL);
-    v.slider_trailing_fill = true;
-    v.striped = false;
-    ctx.set_visuals(v);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(14.0, 7.0);
-        s.spacing.interact_size.y = CONTROL_H;
-        s.spacing.window_margin = egui::Margin::same(24);
-        s.spacing.menu_margin = egui::Margin::same(6);
-        s.spacing.icon_width = 18.0;
-        s.spacing.icon_width_inner = 10.0;
-        s.spacing.scroll = egui::style::ScrollStyle::floating();
-        s.text_styles.insert(TextStyle::Body, FontId::proportional(14.5));
-        s.text_styles.insert(TextStyle::Button, FontId::proportional(14.5));
-        s.text_styles.insert(TextStyle::Heading, FontId::proportional(22.0));
-        s.text_styles.insert(TextStyle::Monospace, FontId::monospace(14.5));
-        s.text_styles.insert(TextStyle::Small, FontId::proportional(12.5));
-    });
-}
-
-/// Windows 11's UI font: Segoe UI (and Cascadia Mono / Consolas for passwords) read from the Windows fonts folder,
-/// before egui's own fonts. Other systems keep egui's fonts. Nothing is downloaded.
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    let read = |file: &str| -> Option<Vec<u8>> {
-        if !cfg!(windows) {
-            return None;
-        }
-        std::fs::read(std::path::Path::new(&windir).join("Fonts").join(file)).ok()
-    };
-    for (family, name, files) in [
-        (egui::FontFamily::Proportional, "segoe-ui", &["segoeui.ttf"][..]),
-        (egui::FontFamily::Monospace, "mono", &["CascadiaMono.ttf", "consola.ttf"][..]),
-    ] {
-        if let Some(bytes) = files.iter().find_map(|f| read(f)) {
-            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.entry(family).or_default().insert(0, name.into());
-        }
+    let words = one_line(ui, text, semibold(13.0), ink, f32::INFINITY);
+    let room = if icon.is_some() { 22.0 } else { 0.0 };
+    let content = words.size().x + room;
+    let width = if width > 0.0 { width } else { content + if icon.is_some() { 28.0 } else { 36.0 } };
+    let (area, r) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), text));
+    let fill = if kind == Kind::Accent { t.accent } else { t.raised };
+    let hot = r.hovered() && ui.is_enabled();
+    round_box(ui, area, R_CONTROL + 1, if hot { super::theme::mix(fill, t.text, 0.10) } else { fill });
+    ring(ui, &r, R_CONTROL + 1);
+    let left = area.center().x - content / 2.0;
+    if let Some(icon) = icon {
+        let at = Rect::from_center_size(pos2(left + 7.0, area.center().y), vec2(15.0, 15.0));
+        icons::paint(ui.painter(), icon, at, 15.0, ink);
     }
-    ctx.set_fonts(fonts);
+    ui.painter().galley(pos2(left + room, area.center().y - words.size().y / 2.0), words, ink);
+    pressable(r)
 }
 
-/// Upload the app icon once so screens can draw it.
-pub fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/seepass-256.png")).ok()?;
-    let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
-    let options =
-        egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-    Some(ctx.load_texture("seepass-logo", image, options))
-}
-
-/// The app icon at `size` points, or nothing if it failed to load.
-pub fn logo(ui: &mut egui::Ui, logo: &Option<egui::TextureHandle>, size: f32) {
-    if let Some(tex) = logo {
-        ui.add(egui::Image::new((tex.id(), egui::vec2(size, size))));
+/// A symbol without a box until the mouse is over it. `name` is also its tooltip.
+pub fn icon_button(ui: &mut Ui, icon: Icon, name: &str, ink: Color32) -> Response {
+    let (area, r) = ui.allocate_exact_size(vec2(CONTROL, CONTROL), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    let t = theme(ui);
+    if r.hovered() {
+        round_box(ui, area, R_CONTROL, t.raised);
     }
+    ring(ui, &r, R_CONTROL);
+    icons::paint(ui.painter(), icon, area, 17.0, ink);
+    pressable(r).on_hover_text(name)
 }
 
-/// Filled accent button for the main action on a screen.
-pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).strong().color(Color32::WHITE))
-        .fill(ACCENT)
-        .stroke(Stroke::NONE)
-        .min_size(egui::vec2(0.0, CONTROL_H))
+/// A few choices next to each other, the chosen one filled. True when it was changed.
+pub fn choice(ui: &mut Ui, names: &[&str], chosen: &mut usize, each: f32) -> bool {
+    let t = theme(ui);
+    choice_in(ui, names, chosen, each, (t.raised, t.accent, t.on_accent))
 }
 
-/// Accent button that also brightens on hover (egui's own hover only changes the frame of default buttons).
-pub fn primary(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
-    let id = ui.next_auto_id();
-    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered() && r.enabled());
-    let fill = if hovered { ACCENT_HOVER } else { ACCENT };
-    sized(
-        ui,
-        width,
-        egui::Button::new(RichText::new(text).strong().color(Color32::WHITE)).fill(fill).stroke(Stroke::NONE),
-    )
+/// The same without the accent colour, for a tool bar that has a main button.
+pub fn quiet_choice(ui: &mut Ui, names: &[&str], chosen: &mut usize, each: f32) -> bool {
+    let t = theme(ui);
+    choice_in(ui, names, chosen, each, (t.surface, t.raised, t.text))
 }
 
-/// Add a button `width` wide (0 = fit the text) with its text centred.
-fn sized(ui: &mut egui::Ui, width: f32, b: egui::Button<'_>) -> egui::Response {
-    if width > 0.0 {
-        ui.add_sized([width, CONTROL_H], b)
-    } else {
-        ui.add(b.min_size(egui::vec2(0.0, CONTROL_H)))
-    }
-}
-
-/// Plain framed button of a fixed width (0 = fit the text).
-pub fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, width: f32) -> egui::Response {
-    sized(ui, width, egui::Button::new(text))
-}
-
-/// Framed button with red text, for destructive actions.
-pub fn danger_button(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
-    sized(
-        ui,
-        width,
-        egui::Button::new(RichText::new(text).color(DANGER)).stroke(Stroke::new(1.0_f32, DANGER.gamma_multiply(0.5))),
-    )
-}
-
-/// A card: surface fill, hairline border, 16 px corners.
-pub fn card(ui: &egui::Ui) -> egui::Frame {
-    let p = pal(ui);
-    egui::Frame::new()
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(R_CARD))
-        .inner_margin(egui::Margin::symmetric(20, 16))
-}
-
-/// Small upper-case section caption above a card.
-pub fn caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.5).strong().color(pal(ui).muted));
-}
-
-/// Muted text.
-pub fn muted(ui: &egui::Ui, text: impl Into<String>) -> RichText {
-    RichText::new(text).color(pal(ui).muted)
-}
-
-/// A full-width hairline.
-pub fn divider(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::ZERO, pal(ui).border);
-}
-
-/// Run `add` in a column at most `max_w` wide, centred in the space that is left: pages grow with the window up to
-/// that width and stay centred beyond it.
-pub fn centered(ui: &mut egui::Ui, max_w: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let avail = ui.available_rect_before_wrap();
-    let w = avail.width().min(max_w);
-    let rect =
-        egui::Rect::from_min_size(egui::pos2(avail.center().x - w / 2.0, avail.top()), egui::vec2(w, avail.height()));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add);
-    ui.allocate_rect(avail, egui::Sense::hover());
-}
-
-/// Lay out `n` equal-width items centred in the row; `add(ui, i, width)` draws item `i`.
-pub fn centered_row(ui: &mut egui::Ui, n: usize, item_w: f32, add: impl FnMut(&mut egui::Ui, usize, f32)) {
-    let gap = ui.spacing().item_spacing.x;
-    let total = n as f32 * item_w + (n.saturating_sub(1)) as f32 * gap;
-    right_row(ui, item_w, n, ((ui.available_width() - total) / 2.0).max(0.0), add);
-}
-
-/// Lay out `n` equal-width items against the right edge (dialog buttons).
-pub fn end_row(ui: &mut egui::Ui, n: usize, item_w: f32, add: impl FnMut(&mut egui::Ui, usize, f32)) {
-    let gap = ui.spacing().item_spacing.x;
-    let total = n as f32 * item_w + (n.saturating_sub(1)) as f32 * gap;
-    right_row(ui, item_w, n, (ui.available_width() - total).max(0.0), add);
-}
-
-fn right_row(ui: &mut egui::Ui, item_w: f32, n: usize, lead: f32, mut add: impl FnMut(&mut egui::Ui, usize, f32)) {
-    ui.horizontal(|ui| {
-        ui.add_space(lead);
-        for i in 0..n {
-            add(ui, i, item_w);
-        }
-    });
-}
-
-/// Segmented control: equal segments in a rounded track, the current one lifted.
-/// Returns true when the selection changed.
-pub fn tab_strip(ui: &mut egui::Ui, tabs: &[&str], current: &mut usize) -> bool {
-    let h = 32.0;
-    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h + 8.0), egui::Sense::hover());
-    let p = pal(ui);
-    ui.painter().rect(
-        bar,
-        CornerRadius::same(R_CONTROL),
-        p.control,
-        Stroke::new(1.0_f32, p.border),
-        egui::StrokeKind::Inside,
-    );
-    let inner = bar.shrink(4.0);
-    let n = tabs.len().max(1) as f32;
-    let w = (inner.width() - 4.0 * (n - 1.0)) / n;
+fn choice_in(
+    ui: &mut Ui,
+    names: &[&str],
+    chosen: &mut usize,
+    each: f32,
+    (track, fill, on_fill): (Color32, Color32, Color32),
+) -> bool {
+    let t = theme(ui);
+    let (whole, _) = ui.allocate_exact_size(vec2(each * names.len() as f32, CONTROL), Sense::hover());
+    round_box(ui, whole, R_CONTROL + 1, track);
     let mut changed = false;
-    for (i, label) in tabs.iter().enumerate() {
-        let r =
-            egui::Rect::from_min_size(egui::pos2(inner.left() + i as f32 * (w + 4.0), inner.top()), egui::vec2(w, h));
-        let resp = ui.interact(r, ui.id().with(("tab", i)), egui::Sense::click());
-        let on = *current == i;
+    for (i, name) in names.iter().enumerate() {
+        let area = Rect::from_min_size(whole.min + vec2(each * i as f32, 0.0), vec2(each, CONTROL));
+        let r = ui.interact(area, ui.id().with(("choice", names[0], i)), Sense::click());
+        let on = *chosen == i;
+        r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *name));
         if on {
-            ui.painter().rect(
-                r,
-                CornerRadius::same(7),
-                p.surface,
-                Stroke::new(1.0_f32, p.border),
-                egui::StrokeKind::Inside,
-            );
-        } else if resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(7), p.hover);
+            round_box(ui, area, R_CONTROL + 1, fill);
         }
-        let color = if on { p.text } else { p.muted };
-        let font = FontId::proportional(14.0);
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *label, font, color);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, *label));
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-            *current = i;
+        ring(ui, &r, R_CONTROL + 1);
+        let ink = if on { on_fill } else { t.dim_or_text(track) };
+        line_in(ui, name, semibold(13.0), ink, area, egui::Align::Center);
+        if pressable(r).clicked() && !on {
+            *chosen = i;
             changed = true;
         }
     }
     changed
 }
 
-/// Width of the square icon buttons (show/hide, generate), so rows next to them line up.
-pub const ICON_BTN: f32 = CONTROL_H;
-
-/// A framed button that stays highlighted while `on` (toolbar toggles, theme choice).
-pub fn toggle_button(ui: &mut egui::Ui, on: bool, text: &str) -> egui::Response {
-    let p = pal(ui);
-    let mut b = egui::Button::new(if on { RichText::new(text).color(p.accent) } else { RichText::new(text) })
-        .min_size(egui::vec2(0.0, CONTROL_H));
-    if on {
-        b = b.fill(p.selected).stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.6)));
+fn card_box(ui: &mut Ui, title: &str, detail: &str, room: f32, sense: Sense) -> (Rect, Response) {
+    let t = theme(ui);
+    let width = ui.available_width();
+    let inner = (width - 32.0 - room).max(80.0);
+    let name = ui.painter().layout(title.to_owned(), semibold(14.0), t.text, inner);
+    let what = ui.painter().layout(detail.to_owned(), regular(13.0), t.dim, inner);
+    let text = name.size().y + if detail.is_empty() { 0.0 } else { 3.0 + what.size().y };
+    let (area, r) = ui.allocate_exact_size(vec2(width, (text + 26.0).max(60.0)), sense);
+    let hot = sense.senses_click() && r.hovered();
+    round_box(ui, area, R_CARD, if hot { super::theme::mix(t.surface, t.raised, 0.35) } else { t.surface });
+    let top = area.center().y - text / 2.0;
+    let below = top + name.size().y + 3.0;
+    ui.painter().galley(pos2(area.left() + 16.0, top), name, t.text);
+    if !detail.is_empty() {
+        ui.painter().galley(pos2(area.left() + 16.0, below), what, t.dim);
     }
-    ui.add(b)
+    (area, r)
 }
 
-/// A square framed icon button.
-pub fn icon_button(ui: &mut egui::Ui, icon: &str) -> egui::Response {
-    icon_sized(ui, egui::Button::new(icon))
+/// A card with a title and an explanation, and a control in the `room` on its right.
+pub fn card(ui: &mut Ui, title: &str, detail: &str, room: f32, control: impl FnOnce(&mut Ui)) {
+    let (area, r) = card_box(ui, title, detail, room, Sense::hover());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{title}. {detail}")));
+    let place = Rect::from_min_max(pos2(area.right() - 16.0 - room, area.top()), area.max - vec2(16.0, 0.0));
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    control(&mut ui.new_child(UiBuilder::new().max_rect(place).layout(layout)));
 }
 
-/// Square icon button: small padding so it stays exactly `ICON_BTN` wide.
-fn icon_sized(ui: &mut egui::Ui, b: egui::Button<'_>) -> egui::Response {
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(4.0, 4.0);
-        ui.add_sized([ICON_BTN, CONTROL_H], b)
-    })
-    .inner
-}
-
-/// A square framed icon button that stays highlighted while `on` (show / hide).
-pub fn icon_toggle(ui: &mut egui::Ui, on: bool, icon: &str) -> egui::Response {
-    let p = pal(ui);
-    let mut b = egui::Button::new(icon);
-    if on {
-        b = b.fill(p.selected).stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.6)));
-    }
-    icon_sized(ui, b)
-}
-
-/// On/off switch. Returns a response that is `changed()` when flipped.
-pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let size = egui::vec2(40.0, 22.0);
-    let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    if resp.clicked() {
+/// A card with a switch. The whole card can be pressed. True when it was switched.
+pub fn switch_card(ui: &mut Ui, title: &str, detail: &str, on: &mut bool) -> bool {
+    let (card, r) = card_box(ui, title, detail, 60.0, Sense::click());
+    if r.clicked() {
         *on = !*on;
-        resp.mark_changed();
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, ""));
-    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let p = pal(ui);
-    let track = if *on { ACCENT } else { p.hover };
-    ui.painter().rect(rect, CornerRadius::same(11), track, Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
-    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, title));
+    let t = theme(ui);
+    let area = Rect::from_center_size(pos2(card.right() - 38.0, card.center().y), vec2(44.0, 24.0));
+    let part = ui.ctx().animate_bool_responsive(r.id, *on);
+    round_box(ui, area, 12, super::theme::mix(t.raised, t.accent, part));
+    let x = egui::lerp(area.left() + 12.0..=area.right() - 12.0, part);
+    ui.painter().circle_filled(pos2(x, area.center().y), 8.0, if *on { t.on_accent } else { t.dim });
+    ring(ui, &r, R_CARD);
+    pressable(r).clicked()
 }
 
-pub fn banner(color: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.45)))
-        .corner_radius(CornerRadius::same(R_CONTROL))
-        .inner_margin(egui::Margin::symmetric(14, 10))
+/// − value + : goes through `steps`; a value in between is kept until it is changed.
+pub fn stepper(ui: &mut Ui, name: &str, value: &mut u64, steps: &[u64], show: impl Fn(u64) -> String) -> bool {
+    let t = theme(ui);
+    // "Never" is 0, and comes after the longest time.
+    let rank = |v: u64| if v == 0 { u64::MAX } else { v };
+    let up = steps.iter().copied().filter(|s| rank(*s) > rank(*value)).min_by_key(|s| rank(*s));
+    let down = steps.iter().copied().filter(|s| rank(*s) < rank(*value)).max_by_key(|s| rank(*s));
+    let before = *value;
+    let (area, r) = ui.allocate_exact_size(vec2(168.0, CONTROL), Sense::hover());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{name}: {}", show(before))));
+    round_box(ui, area, R_CONTROL + 1, t.raised);
+    for (left, sign, next, word) in [(area.left(), "−", down, "Shorter"), (area.right() - CONTROL, "+", up, "Longer")]
+    {
+        let b = Rect::from_min_size(pos2(left, area.top()), vec2(CONTROL, CONTROL));
+        let r = ui.interact(b, ui.id().with((name, sign)), Sense::click());
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, next.is_some(), format!("{word}: {name}")));
+        if r.hovered() && next.is_some() {
+            round_box(ui, b, R_CONTROL + 1, super::theme::mix(t.raised, t.text, 0.10));
+        }
+        ring(ui, &r, R_CONTROL + 1);
+        let ink = if next.is_some() { t.text } else { super::theme::mix(t.raised, t.dim, 0.4) };
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, sign, semibold(16.0), ink);
+        if let (true, Some(next)) = (r.clicked(), next) {
+            *value = next;
+        }
+    }
+    line_in(ui, &show(*value), semibold(13.0), t.text, area.shrink2(vec2(CONTROL, 0.0)), egui::Align::Center);
+    *value != before
 }
 
-pub fn avatar_color(title: &str) -> Color32 {
+/// A line of the side bar: a symbol, a name, and a number or time on the right.
+pub fn side_item(ui: &mut Ui, icon: Icon, name: &str, note: &str, open: bool) -> Response {
+    let t = theme(ui);
+    let (area, r) = ui.allocate_exact_size(vec2(ui.available_width(), CONTROL), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, open, name));
+    if open {
+        round_box(ui, area, R_CONTROL, t.raised);
+    } else if r.hovered() {
+        round_box(ui, area, R_CONTROL, super::theme::mix(t.background, t.raised, 0.5));
+    }
+    ring(ui, &r, R_CONTROL);
+    let ink = if open { t.text } else { t.dim };
+    let symbol = Rect::from_min_size(area.min + vec2(4.0, 0.0), vec2(32.0, CONTROL));
+    icons::paint(ui.painter(), icon, symbol, 17.0, if open { t.accent } else { ink });
+    let right = Rect::from_min_max(pos2(area.right() - 60.0, area.top()), area.max - vec2(12.0, 0.0));
+    let used = line_in(ui, note, regular(12.5), t.dim, right, egui::Align::Max);
+    let words =
+        Rect::from_min_max(pos2(area.left() + 42.0, area.top()), pos2(right.right() - used - 6.0, area.bottom()));
+    line_in(ui, name, if open { semibold(14.0) } else { regular(14.0) }, ink, words, egui::Align::Min);
+    pressable(r)
+}
+
+/// Colours for the letter tiles, picked by the entry's title. White is readable on all of them.
+const TILES: [u32; 8] = [0x6d5ce0, 0xb8488a, 0xbf5440, 0x2d6fe8, 0x137aa8, 0x1f7f70, 0x3b7f47, 0x9c6410];
+
+pub fn paint_tile(painter: &egui::Painter, center: egui::Pos2, size: f32, title: &str) {
     let h = title.to_lowercase().bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-    AVATAR_COLORS[h as usize % AVATAR_COLORS.len()]
+    let c = TILES[h as usize % TILES.len()];
+    let fill = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    let area = Rect::from_center_size(center, vec2(size, size));
+    painter.rect_filled(area, CornerRadius::same((size * 0.25).round() as u8), fill);
+    let letter: String = title.trim().chars().next().map_or("?".into(), |c| c.to_uppercase().collect());
+    painter.text(center, Align2::CENTER_CENTER, letter, semibold(size * 0.47), Color32::WHITE);
 }
 
-/// Paint a rounded-square avatar with the title's first letter, centred on `center`.
-pub fn paint_avatar(painter: &egui::Painter, center: egui::Pos2, radius: f32, title: &str) {
-    let rect = egui::Rect::from_center_size(center, egui::vec2(radius * 2.0, radius * 2.0));
-    let r = (radius * 0.55).round().clamp(4.0, 255.0) as u8;
-    painter.rect_filled(rect, CornerRadius::same(r), avatar_color(title));
-    let letter: String = title.trim().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    painter.text(center, egui::Align2::CENTER_CENTER, letter, FontId::proportional(radius), Color32::WHITE);
-}
+pub const ROW: f32 = 50.0;
 
-pub fn avatar(ui: &mut egui::Ui, title: &str, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    paint_avatar(ui.painter(), rect.center(), size / 2.0, title);
-}
-
-/// One row of the entry list: avatar, title, username, optional star.
-pub fn entry_row(ui: &mut egui::Ui, selected: bool, title: &str, user: &str, favorite: bool) -> egui::Response {
-    let height = 52.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
-    // Give screen readers (and the UI tests) something to read.
-    let label = if title.is_empty() { "(untitled)" } else { title };
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
-    if ui.is_rect_visible(rect) {
-        let p = pal(ui);
-        let painter = ui.painter_at(rect);
-        if selected {
-            painter.rect_filled(rect, CornerRadius::same(R_CONTROL), p.selected);
-            let bar = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 10.0), egui::vec2(3.0, 20.0));
-            painter.rect_filled(bar, CornerRadius::same(2), p.accent);
-        } else if resp.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(R_CONTROL), p.hover);
-        }
-        paint_avatar(&painter, egui::pos2(rect.left() + 28.0, rect.center().y), 16.0, label);
-
-        let text_left = rect.left() + 56.0;
-        let right_pad = if favorite { 30.0 } else { 10.0 };
-        let max_w = (rect.right() - right_pad - text_left).max(10.0);
-        let title_galley = painter.layout(label.to_string(), FontId::proportional(14.5), p.text, f32::INFINITY);
-        let clip =
-            egui::Rect::from_min_max(egui::pos2(text_left, rect.top()), egui::pos2(text_left + max_w, rect.bottom()));
-        let painter = painter.with_clip_rect(clip);
-        if user.is_empty() {
-            painter.galley(egui::pos2(text_left, rect.center().y - title_galley.size().y / 2.0), title_galley, p.text);
-        } else {
-            painter.galley(egui::pos2(text_left, rect.center().y - title_galley.size().y + 1.0), title_galley, p.text);
-            painter.text(
-                egui::pos2(text_left, rect.center().y + 2.0),
-                egui::Align2::LEFT_TOP,
-                user,
-                FontId::proportional(12.5),
-                p.muted,
-            );
-        }
-        if favorite {
-            ui.painter().text(
-                egui::pos2(rect.right() - 16.0, rect.center().y),
-                egui::Align2::CENTER_CENTER,
-                "★",
-                FontId::proportional(13.0),
-                WARNING,
-            );
+/// One entry in the list, at `area`.
+pub fn entry_row(
+    ui: &Ui,
+    area: Rect,
+    id: &str,
+    title: &str,
+    user: &str,
+    marks: (bool, bool),
+    chosen: bool,
+) -> Response {
+    let t = theme(ui);
+    let r = ui.interact(area, Id::new(("row", id)), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, chosen, title));
+    let inner = area.shrink2(vec2(0.0, 1.0));
+    if chosen {
+        round_box(ui, inner, 8, t.chosen());
+    } else if r.hovered() {
+        round_box(ui, inner, 8, t.hover(t.surface));
+    }
+    ring(ui, &r, 8);
+    paint_tile(ui.painter(), pos2(inner.left() + 26.0, inner.center().y), 32.0, title);
+    let (favorite, attention) = marks;
+    let mut right = inner.right() - 10.0;
+    for (on, icon, ink) in [(favorite, Icon::StarFull, t.warn), (attention, Icon::Warning, t.warn)] {
+        if on {
+            let at = Rect::from_center_size(pos2(right - 7.0, inner.center().y), vec2(14.0, 14.0));
+            icons::paint(ui.painter(), icon, at, 14.0, ink);
+            right -= 20.0;
         }
     }
-    resp
+    let words = Rect::from_min_max(pos2(inner.left() + 52.0, inner.top()), pos2(right - 4.0, inner.bottom()));
+    if user.is_empty() {
+        line_in(ui, title, regular(14.0), t.text, words, egui::Align::Min);
+    } else {
+        let (top, bottom) = words.split_top_bottom_at_fraction(0.5);
+        line_in(ui, title, regular(14.0), t.text, top.translate(vec2(0.0, 3.0)), egui::Align::Min);
+        let ink = if chosen { super::theme::mix(t.dim, t.text, 0.35) } else { t.dim };
+        line_in(ui, user, regular(12.5), ink, bottom.translate(vec2(0.0, -3.0)), egui::Align::Min);
+    }
+    pressable(r)
 }
 
-/// Single-line password field with a show/hide toggle.
-pub fn secret_field(ui: &mut egui::Ui, value: &mut String, shown: &mut bool, hint: &str) -> egui::Response {
-    // Measure before entering the row so stacked fields line up exactly.
-    let width = ui.available_width() - ICON_BTN - ui.spacing().item_spacing.x;
-    ui.horizontal(|ui| {
-        let resp = ui.add(text_input(egui::TextEdit::singleline(value).password(!*shown).hint_text(hint), width));
-        if icon_toggle(ui, *shown, "👁").on_hover_text(if *shown { "Hide" } else { "Show" }).clicked() {
-            *shown = !*shown;
+/// What a text field is made of.
+pub struct Field<'a> {
+    pub id: Id,
+    pub hint: &'a str,
+    pub icon: Option<Icon>,
+    /// Shown as dots; such a field also keeps no undo history.
+    pub hidden: Option<bool>,
+    pub mono: bool,
+    pub rows: usize,
+    pub fill: Color32,
+}
+
+impl<'a> Field<'a> {
+    pub fn new(ui: &Ui, id: impl std::hash::Hash, hint: &'a str) -> Self {
+        Self { id: Id::new(id), hint, icon: None, hidden: None, mono: false, rows: 1, fill: theme(ui).background }
+    }
+
+    pub fn show(self, ui: &mut Ui, text: &mut String, width: f32) -> Response {
+        let t = theme(ui);
+        let height = if self.rows > 1 { 18.0 * self.rows as f32 + 20.0 } else { CONTROL + 2.0 };
+        let (area, back) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+        round_box(ui, area, R_CONTROL, self.fill);
+        let mut inner = area.shrink2(vec2(12.0, if self.rows > 1 { 9.0 } else { 0.0 }));
+        if let Some(icon) = self.icon {
+            let at = Rect::from_min_size(area.min + vec2(6.0, 0.0), vec2(26.0, height));
+            icons::paint(ui.painter(), icon, at, 15.0, t.dim);
+            inner.min.x += 24.0;
         }
-        resp
+        let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+        let font = if self.mono { FontId::monospace(14.0) } else { regular(14.0) };
+        let hint = egui::RichText::new(self.hint).font(regular(14.0)).color(t.dim);
+        let edit = if self.rows > 1 { TextEdit::multiline(text) } else { TextEdit::singleline(text) };
+        let edit = edit
+            .id(self.id)
+            .font(font)
+            .hint_text(hint)
+            .password(self.hidden == Some(true))
+            .frame(false)
+            .margin(egui::Margin::ZERO)
+            .vertical_align(if self.rows > 1 { egui::Align::Min } else { egui::Align::Center })
+            .desired_width(inner.width());
+        let r = if self.rows > 1 {
+            egui::ScrollArea::vertical()
+                .id_salt(self.id)
+                .max_height(inner.height())
+                .auto_shrink(false)
+                .show(&mut child, |ui| ui.add(edit.desired_rows(self.rows)))
+                .inner
+        } else {
+            child.add_sized(inner.size(), edit)
+        };
+        if self.hidden.is_some() {
+            forget_history(ui.ctx(), r.id);
+        }
+        if back.clicked() {
+            r.request_focus();
+        }
+        outline(ui, area, R_CONTROL, if r.has_focus() { t.accent } else { t.line });
+        r
+    }
+}
+
+/// egui keeps earlier texts of a field for Ctrl+Z. For a password that means it could be brought back after the
+/// field was emptied, even on the lock screen, so those fields have no history.
+fn forget_history(ctx: &egui::Context, id: Id) {
+    if let Some(mut state) = TextEditState::load(ctx, id) {
+        state.clear_undoer();
+        state.store(ctx, id);
+    }
+}
+
+/// A password field with a button to show it.
+pub fn secret_field(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    text: &mut String,
+    shown: &mut bool,
+    hint: &str,
+) -> Response {
+    let mut field = Field::new(ui, id, hint);
+    field.hidden = Some(!*shown);
+    field.mono = *shown;
+    let width = ui.available_width();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let r = field.show(ui, text, width - CONTROL - 4.0);
+        eye(ui, shown);
+        r
     })
     .inner
 }
 
-/// Text input styled to the control height.
-pub fn text_input(edit: egui::TextEdit<'_>, width: f32) -> egui::TextEdit<'_> {
-    // egui adds the margin on top of the desired width.
-    edit.desired_width(width - 20.0).margin(egui::vec2(10.0, 8.0)).min_size(egui::vec2(0.0, CONTROL_H))
-}
-
-pub fn score_color(score: u8) -> Color32 {
-    match score {
-        0 | 1 => DANGER,
-        2 => WARNING,
-        3 => Color32::from_rgb(110, 185, 90),
-        _ => SUCCESS,
+pub fn eye(ui: &mut Ui, shown: &mut bool) {
+    let ink = theme(ui).dim;
+    let (icon, name) = if *shown { (Icon::EyeOff, "Hide") } else { (Icon::Eye, "Show") };
+    if icon_button(ui, icon, name, ink).clicked() {
+        *shown = !*shown;
     }
 }
 
-/// Five-segment strength bar with the verdict below.
-pub fn strength_meter(ui: &mut egui::Ui, password: &str) {
+pub fn score_ink(t: &Theme, score: u8) -> Color32 {
+    match score {
+        0 | 1 => t.bad,
+        2 => t.warn,
+        _ => t.good,
+    }
+}
+
+/// A thin bar, filled up to `part` (0 to 1).
+pub fn bar(ui: &mut Ui, part: f32, ink: Color32) {
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    round_box(ui, area, 2, theme(ui).raised);
+    let filled = Rect::from_min_size(area.min, vec2(area.width() * part.clamp(0.0, 1.0), area.height()));
+    round_box(ui, filled, 2, ink);
+}
+
+/// How strong a password is: a bar and the verdict.
+pub fn strength_meter(ui: &mut Ui, password: &str) {
     if password.is_empty() {
         return;
     }
     let s = strength::assess(password, &[]);
-    let color = score_color(s.score);
-    let p = pal(ui);
-    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
-    let gap = 4.0;
-    let w = (bar.width() - 4.0 * gap) / 5.0;
-    for i in 0..5 {
-        let r = egui::Rect::from_min_size(egui::pos2(bar.left() + i as f32 * (w + gap), bar.top()), egui::vec2(w, 4.0));
-        let fill = if i <= s.score as usize { color } else { p.hover };
-        ui.painter().rect_filled(r, CornerRadius::same(2), fill);
-    }
-    ui.label(
-        RichText::new(format!("{} · offline crack time ≈ {}", strength::label(s.score), s.crack_time))
-            .small()
-            .color(p.muted),
-    );
+    let t = theme(ui);
+    let ink = score_ink(&t, s.score);
+    bar(ui, (s.score as f32 + 1.0) / 5.0, ink);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(egui::RichText::new(sentence(strength::label(s.score))).font(semibold(12.5)).color(ink));
+        ui.label(dim(ui, format!("Cracking it offline takes {}", s.crack_time)).size(12.5));
+    });
     if let Some(w) = s.warning {
-        ui.label(RichText::new(w).small().color(color));
+        ui.label(dim(ui, w).size(12.5));
     }
 }
 
-/// Small coloured pill, e.g. "strong" next to a password.
-pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.15))
-        .corner_radius(CornerRadius::same(R_CONTROL))
-        .inner_margin(egui::Margin::symmetric(8, 1))
-        .show(ui, |ui| ui.label(RichText::new(text).size(11.5).color(color)));
+/// With a capital letter.
+pub fn sentence(text: &str) -> String {
+    let mut c = text.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-pub fn error_label(ui: &mut egui::Ui, error: &Option<String>) {
+pub fn error(ui: &mut Ui, error: &Option<String>) {
     if let Some(e) = error {
-        ui.label(RichText::new(e).color(DANGER));
+        ui.label(egui::RichText::new(sentence(e)).size(13.0).color(theme(ui).bad));
     }
 }
 
-/// Thin footer: lock state and timers on the left, toast in the middle, version on the right.
-pub fn status_bar(ctx: &egui::Context, shared: &mut Shared, unlocked: bool) {
-    if shared.toast.as_ref().is_some_and(|t| Instant::now() >= t.until) {
-        shared.toast = None;
-    }
-    let p = palette(ctx.style().visuals.dark_mode);
-    let frame = egui::Frame::new()
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .inner_margin(egui::Margin::symmetric(16, 6));
-    egui::TopBottomPanel::bottom("status").frame(frame).show_separator_line(false).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            let dot = |ui: &mut egui::Ui, c: Color32| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 3.5, c);
-            };
-            if unlocked {
-                dot(ui, SUCCESS);
-                ui.label(RichText::new("Unlocked").small().color(p.text));
-                if let Some(left) = shared.auto_lock_remaining() {
-                    let text = RichText::new(format!("· locks in {}", mmss(left))).small();
-                    ui.label(if left < Duration::from_secs(60) { text.color(WARNING) } else { text.color(p.muted) })
-                        .on_hover_text("Auto-lock after inactivity (Settings)");
-                }
-            } else {
-                dot(ui, p.muted);
-                ui.label(RichText::new("Locked").small().color(p.muted));
-            }
-            if let Some(left) = shared.clipboard.remaining() {
-                ui.label(
-                    RichText::new(format!("· clipboard clears in {} s", left.as_secs() + 1)).small().color(WARNING),
-                );
-            }
-            // Right side first, so the (possibly long) path gets whatever is left.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("v{}", seepass::VERSION)).small().color(p.muted));
-                if let Some(t) = &shared.toast {
-                    let text = RichText::new(&t.text).small();
-                    ui.label(if t.error { text.color(DANGER) } else { text.color(p.text).strong() });
-                    if let Some(rem) = t.until.checked_duration_since(Instant::now()) {
-                        ctx.request_repaint_after(rem);
-                    }
-                } else {
-                    let path = shared.vault_path.display().to_string();
-                    ui.add(egui::Label::new(RichText::new(&path).small().color(p.muted)).truncate())
-                        .on_hover_text(path);
-                }
-            });
-        });
+/// A full-width hint with a warning symbol.
+pub fn warning(ui: &mut Ui, text: &str) {
+    let t = theme(ui);
+    let width = ui.available_width();
+    let words = ui.painter().layout(text.to_owned(), regular(13.0), t.text, width - 52.0);
+    let (area, r) = ui.allocate_exact_size(vec2(width, words.size().y + 20.0), Sense::hover());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    round_box(ui, area, R_CONTROL, super::theme::mix(t.surface, t.warn, 0.13));
+    let at = Rect::from_center_size(pos2(area.left() + 22.0, area.center().y), vec2(16.0, 16.0));
+    icons::paint(ui.painter(), Icon::Warning, at, 16.0, t.warn);
+    ui.painter().galley(pos2(area.left() + 42.0, area.top() + 10.0), words, t.text);
+}
+
+/// The small name above a field.
+pub fn caption(ui: &mut Ui, text: &str) {
+    ui.label(dim(ui, text).size(12.5));
+}
+
+/// A page next to the side bar: a title, and cards below it.
+pub fn page(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical().id_salt(title).auto_shrink(false).show(ui, |ui| {
+        ui.set_max_width(ui.available_width().min(660.0) - 10.0);
+        ui.add_space(10.0);
+        ui.label(super::theme::title(ui, title, 20.0));
+        ui.add_space(6.0);
+        add(ui);
+        ui.add_space(20.0);
     });
 }
 
-fn mmss(d: Duration) -> String {
-    let s = d.as_secs();
-    format!("{}:{:02}", s / 60, s % 60)
+/// "Made by Akulav" and a red heart.
+pub fn signature(ui: &mut Ui, size: f32) {
+    let t = theme(ui);
+    let mut job = LayoutJob::default();
+    let part = |font, color| egui::TextFormat { font_id: font, color, ..Default::default() };
+    job.append("Made by Akulav", 0.0, part(semibold(size), t.text));
+    job.append("♥", size * 0.4, part(semibold(size), t.heart));
+    ui.label(job);
 }
 
-/// "3 days ago" style formatting for unix timestamps.
+/// A line at the bottom of the window that goes away by itself. True when its button was pressed.
+pub fn notice(ctx: &egui::Context, id: &str, text: &str, bad: bool, press: Option<&str>, up: f32) -> bool {
+    let t = Theme::of(ctx.style().visuals.dark_mode);
+    let mut pressed = false;
+    egui::Area::new(Id::new(id))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0 - up))
+        .interactable(press.is_some())
+        .show(ctx, |ui| {
+            let ink = Color32::WHITE;
+            let most = ctx.screen_rect().width() - 100.0;
+            let words = one_line(ui, text, semibold(13.0), ink, most);
+            let action = press.map(|p| one_line(ui, p, semibold(13.0), t.accent, 200.0));
+            let more = action.as_ref().map_or(0.0, |a| a.size().x + 40.0);
+            let size = vec2((words.size().x + 40.0 + more).max(280.0), 38.0);
+            let (area, r) = ui.allocate_exact_size(size, Sense::hover());
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+            round_box(ui, area, 19, if bad { super::theme::LIGHT.bad } else { t.accent });
+            let free = area.width() - more;
+            let at = pos2(area.left() + (free - words.size().x) / 2.0, area.center().y - words.size().y / 2.0);
+            ui.painter().galley(at, words, ink);
+            if let (Some(name), Some(a)) = (press, action) {
+                let b = Rect::from_min_max(
+                    pos2(area.right() - a.size().x - 32.0, area.top() + 5.0),
+                    area.max - vec2(5.0, 5.0),
+                );
+                let r = ui.interact(b, Id::new((id, "press")), Sense::click());
+                r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+                round_box(ui, b, 14, ink);
+                ui.painter().galley(b.center() - a.size() / 2.0, a, t.accent);
+                pressed = pressable(r).clicked();
+            }
+        });
+    pressed
+}
+
+/// Upload the app icon once so screens can draw it.
+pub fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/seepass-256.png")).ok()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    let smooth =
+        egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+    Some(ctx.load_texture("seepass-logo", image, smooth))
+}
+
+/// The app icon at `size` points, or nothing if it failed to load.
+pub fn logo(ui: &mut Ui, logo: &Option<egui::TextureHandle>, size: f32) {
+    if let Some(tex) = logo {
+        ui.add(egui::Image::new((tex.id(), vec2(size, size))));
+    }
+}
+
+/// "3 days ago" for a unix time.
 pub fn ago(unix: u64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     human_age(now.saturating_sub(unix))
 }
 
@@ -612,13 +565,4 @@ pub fn human_age(secs: u64) -> String {
         5_184_000..=63_071_999 => format!("{} months ago", secs / 2_592_000),
         _ => format!("{} years ago", secs / 31_536_000),
     }
-}
-
-/// A dialog's button row: buttons against the right edge, the first one added rightmost.
-pub fn actions(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), CONTROL_H),
-        egui::Layout::right_to_left(egui::Align::Center),
-        add,
-    );
 }

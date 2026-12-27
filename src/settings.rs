@@ -12,6 +12,8 @@ use crate::vault::atomic_write;
 #[serde(default)]
 pub struct Settings {
     pub dark_mode: bool,
+    /// Follow the system's light or dark theme; `dark_mode` is used when it can't be told.
+    pub follow_system: bool,
     /// Lock after this many seconds without keyboard/mouse input. 0 = never.
     pub auto_lock_secs: u64,
     /// Clear a copied secret from the clipboard after this many seconds. 0 = never.
@@ -26,6 +28,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             dark_mode: true,
+            follow_system: false,
             auto_lock_secs: 300,
             clipboard_clear_secs: 20,
             lock_on_minimize: true,

@@ -72,12 +72,15 @@ power loss leaves the old vault or the new one, never half of each.
 
 Before replacing the vault, the **previous version** is written to `vault.seepass.bak` the same way. It is the same
 encrypted file one generation back, so a bad save or a mistaken delete can be undone by opening it. A failure to write
-the `.bak` doesn't stop the save.
+the `.bak` doesn't stop the save. After a change of the key, the `.bak` is re-encrypted with the new one.
+
+If the file on disk is no longer the one SeePass last read or wrote, its entries are merged first (as below); if it
+doesn't open with the current key, the save is refused.
 
 ## Backups and merging
 
-- **Export backup** writes a normal vault file with **its own password** (chosen at export), using the current vault's
-  KDF parameters. Because it is an ordinary vault, it can be opened directly as well as merged.
+- **Export backup** writes a normal vault file with **its own password** (chosen at export, as strong as a master password),
+  using the current vault's KDF parameters or this computer's recommended ones, whichever are stronger. Because it is an ordinary vault, it can be opened directly as well as merged.
 - **Merge** reads any vault file (a backup, or a copy from another computer) with its password and folds its entries
   in: unknown `id`s are added; for an `id` both have, the copy with the newer `updated` wins; the rest are counted as
   unchanged. The vault is saved only when something was added or updated, and the counts are shown. Why by `id` and
@@ -92,7 +95,8 @@ per-user app-data folders.
 |---|---|
 | `vault.seepass` | The vault (above), unless `vault_path` points elsewhere |
 | `vault.seepass.bak` | The previous generation of the vault, encrypted |
-| `settings.json` | `dark_mode`, `auto_lock_secs` (default 300; 0 = never), `clipboard_clear_secs` (default 20; 0 = never), `lock_on_minimize`, `vault_path` (a custom vault location). **Not encrypted**, so the lock screen can apply the theme before unlock; it holds no secrets |
+| `vault.seepass.bak.old` | A `.bak` that was left without its vault when a new vault was created there |
+| `settings.json` | `dark_mode`, `follow_system` (default false; true = the system's theme instead of `dark_mode`), `auto_lock_secs` (default 300; 0 = never), `clipboard_clear_secs` (default 20; 0 = never), `lock_on_minimize`, `vault_path` (a custom vault location). **Not encrypted**, so the lock screen can apply the theme before unlock; it holds no secrets |
 | `portable.txt` | If present next to the program, SeePass runs portable (data next to it, never offers to install) |
 
 ## Command line

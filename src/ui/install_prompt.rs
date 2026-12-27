@@ -1,8 +1,11 @@
 //! Linux/macOS, started outside the install folder: install into a folder of the user's choice,
 //! update the installed copy, or just run this one.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use seepass::install::{self, Offer};
+
+use super::theme::dim;
+use super::widgets::{self, Field, Kind};
 
 pub enum PromptResult {
     Open,
@@ -28,63 +31,38 @@ impl InstallPrompt {
         Some(Self { offer, dir, error: None })
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> PromptResult {
-        let mut result = PromptResult::Open;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space((ui.available_height() * 0.5 - 170.0).max(16.0));
-            ui.vertical_centered(|ui| {
-                egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(24)).show(ui, |ui| {
-                    ui.set_width(520.0_f32.min(ui.available_width()));
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        result = self.body(ui);
-                    });
-                });
-            });
-        });
-        result
-    }
-
-    fn body(&mut self, ui: &mut egui::Ui) -> PromptResult {
+    pub fn show(&mut self, ctx: &egui::Context, logo: &Option<egui::TextureHandle>) -> PromptResult {
         let mut result = PromptResult::Open;
         let updating = matches!(self.offer, Offer::Update { .. });
-        ui.label(RichText::new(format!("Version {}  ·  made by Akulav", install::CURRENT_VERSION)).size(12.0).weak());
-        ui.label(RichText::new(if updating { "Update SeePass" } else { "Install SeePass" }).size(20.0).strong());
-        ui.add_space(8.0);
-        match &self.offer {
+        let (title, detail) = match &self.offer {
             Offer::Update { root, installed } => {
-                let from =
-                    installed.as_deref().map(|v| format!("version {v}")).unwrap_or_else(|| "an older version".into());
-                ui.label(format!(
-                    "SeePass {from} is installed in {}. Update it to {}? Your vault and settings stay where they are.",
-                    root.display(),
-                    install::CURRENT_VERSION
-                ));
+                let from = installed.as_deref().map_or("An older version".into(), |v| format!("Version {v}"));
+                let (root, new) = (root.display(), install::CURRENT_VERSION);
+                let text = format!("{from} is in {root}. Update it to {new}? Your vault and settings stay.");
+                ("Update SeePass", text)
             }
             _ => {
-                ui.label(
-                    "Choose a folder. SeePass and everything it keeps (your encrypted vault, its backup and settings) \
-                     go there, and updates keep using it.",
-                );
-                ui.add_space(10.0);
-                ui.label(RichText::new("Install folder").strong());
-                if ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(f32::INFINITY)).changed() {
+                let text = "SeePass and everything it keeps go into one folder: the vault, its copy, the settings.";
+                ("Install SeePass", text.to_string())
+            }
+        };
+        super::lock::column(ctx, logo, title, &detail, |ui| {
+            if !updating {
+                let width = ui.available_width();
+                let field = Field::new(ui, "install-folder", "Folder");
+                if field.show(ui, &mut self.dir, width).changed() {
                     self.error = None;
                 }
                 let extras = if cfg!(target_os = "macos") {
                     "Creates SeePass.app in this folder."
                 } else {
-                    "Also adds an app-menu entry and the seepass command."
+                    "Also adds a menu entry and the seepass command."
                 };
-                ui.label(RichText::new(extras).size(12.0).weak());
+                ui.label(dim(ui, extras));
             }
-        }
-        if let Some(err) = &self.error {
-            ui.add_space(6.0);
-            ui.colored_label(egui::Color32::from_rgb(0xf0, 0x6a, 0x6a), err);
-        }
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if ui.button(RichText::new(if updating { "Update" } else { "Install" }).strong()).clicked() {
+            widgets::error(ui, &self.error);
+            let words = if updating { "Update" } else { "Install" };
+            if widgets::button(ui, None, words, Kind::Accent, ui.available_width()).clicked() {
                 let r = match &self.offer {
                     Offer::Update { root, .. } => install::install_and_launch(root, &[]),
                     _ => install::parse_install_dir(&self.dir)
@@ -95,7 +73,7 @@ impl InstallPrompt {
                     Err(e) => self.error = Some(e),
                 }
             }
-            if ui.button("Just run it").on_hover_text("Run this copy without installing it").clicked() {
+            if widgets::button(ui, None, "Just run it", Kind::Plain, ui.available_width()).clicked() {
                 result = PromptResult::JustRun;
             }
         });

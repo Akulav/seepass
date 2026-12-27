@@ -1,16 +1,18 @@
-//! Settings page and modal dialogs (delete, change password, backups, import).
+//! Modal dialogs: delete, discard, change password, backups, strengthen, delete the vault.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, RichText};
-use seepass::crypto::{KdfParams, MasterKey};
-use seepass::vault::{self, VaultData};
-use seepass::{strength, Result};
+use eframe::egui::{self, Key};
+use seepass::crypto::{self, KdfParams, MasterKey};
+use seepass::strength;
+use seepass::vault::{self, Vault, VaultData};
+use seepass::{Error, Result};
 use zeroize::Zeroizing;
 
 use super::task::{self, Task};
+use super::theme::{dim, theme, title};
 use super::vault_view::{Nav, Unlocked};
-use super::widgets::{self, DANGER};
+use super::widgets::{self, Field, Kind};
 use super::{Next, Shared};
 
 pub enum Dialog {
@@ -20,7 +22,10 @@ pub enum Dialog {
     },
     /// The editor has unsaved changes and the user tried to leave it.
     DiscardChanges(Nav),
-    ChangePassword(PasswordForm, Option<Task<Result<MasterKey>>>),
+    ChangePassword {
+        form: PasswordForm,
+        task: Option<Task<Result<MasterKey>>>,
+    },
     ExportBackup {
         path: PathBuf,
         form: PasswordForm,
@@ -28,9 +33,7 @@ pub enum Dialog {
     },
     ImportBackup {
         path: PathBuf,
-        password: Zeroizing<String>,
-        show: bool,
-        error: Option<String>,
+        form: PasswordForm,
         task: Option<Task<Result<VaultData>>>,
     },
     DestroyVault {
@@ -38,9 +41,7 @@ pub enum Dialog {
     },
     /// Re-key with the same master password and key-derivation settings tuned to this computer.
     Strengthen {
-        password: Zeroizing<String>,
-        show: bool,
-        error: Option<String>,
+        form: PasswordForm,
         task: Option<Task<Result<MasterKey>>>,
     },
 }
@@ -55,489 +56,307 @@ pub struct PasswordForm {
     error: Option<String>,
 }
 
-/// Ask for a backup file, then open the import dialog for it.
-pub fn pick_backup_import(u: &mut Unlocked) {
-    if let Some(path) = rfd::FileDialog::new()
-        .set_title("Import SeePass backup")
-        .add_filter("SeePass vault", &["seepass"])
-        .add_filter("All files", &["*"])
-        .pick_file()
-    {
-        u.dialog =
-            Some(Dialog::ImportBackup { path, password: Zeroizing::default(), show: false, error: None, task: None });
+impl PasswordForm {
+    fn problem(&self) -> Option<String> {
+        strength::master_password_problem(&self.new)
+            .or_else(|| (*self.new != *self.confirm).then(|| "The passwords do not match.".into()))
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        widgets::caption(ui, title);
-    });
-    widgets::card(ui).inner_margin(egui::Margin::symmetric(20, 6)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.0;
-        add(ui);
-    });
-    ui.add_space(18.0);
+impl Dialog {
+    pub fn change_password() -> Self {
+        Dialog::ChangePassword { form: PasswordForm::default(), task: None }
+    }
+
+    pub fn strengthen() -> Self {
+        Dialog::Strengthen { form: PasswordForm::default(), task: None }
+    }
+
+    fn busy(&self) -> bool {
+        match self {
+            Dialog::ChangePassword { task, .. } | Dialog::Strengthen { task, .. } => task.is_some(),
+            Dialog::ExportBackup { task, .. } => task.is_some(),
+            Dialog::ImportBackup { task, .. } => task.is_some(),
+            _ => false,
+        }
+    }
 }
 
-/// One setting: name and a short hint on the left, its control lined up on the right edge.
-fn setting_row(ui: &mut egui::Ui, label: &str, hint: &str, control: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(60.0);
-        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.add_space(12.0);
-            ui.label(RichText::new(label).color(widgets::pal(ui).text));
-            if !hint.is_empty() {
-                ui.label(widgets::muted(ui, hint).small());
-            }
-            ui.add_space(10.0);
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
-    });
+fn files() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("SeePass vault", &["seepass"])
 }
 
-/// Same-width buttons on the right of a settings row.
-fn row_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
-    widgets::button(ui, text, 240.0)
+/// Ask for a backup file, then open the import dialog for it.
+pub fn pick_import(u: &mut Unlocked) {
+    if let Some(path) = files().add_filter("All files", &["*"]).set_title("Import SeePass backup").pick_file() {
+        u.dialog = Some(Dialog::ImportBackup { path, form: PasswordForm::default(), task: None });
+    }
 }
 
-/// The settings page, shown in the main area in place of an entry. Three tabs, each short enough to fit without
-/// scrolling.
-pub fn settings_page(ui: &mut egui::Ui, u: &mut Unlocked, shared: &mut Shared) {
-    let ctx = ui.ctx().clone();
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("Settings").heading().strong());
-            ui.label(widgets::muted(ui, "Changes are saved right away.").small());
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::button(ui, "✖ Close", 0.0).clicked() {
-                u.settings_open = false;
-            }
-        });
-    });
-    ui.add_space(16.0);
-    widgets::tab_strip(ui, &["General", "Backup", "Vault file"], &mut u.settings_tab);
-    ui.add_space(18.0);
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        if u.settings_tab == 0 {
-            section(ui, "APPEARANCE", |ui| {
-                setting_row(ui, "Theme", "Dark or light", |ui| {
-                    let mut dark = shared.settings.dark_mode;
-                    // Right-to-left, so Light is added first.
-                    if widgets::toggle_button(ui, !dark, "☀ Light").clicked() {
-                        dark = false;
-                    }
-                    if widgets::toggle_button(ui, dark, "🌙 Dark").clicked() {
-                        dark = true;
-                    }
-                    if dark != shared.settings.dark_mode {
-                        shared.settings.dark_mode = dark;
-                        widgets::apply_style(&ctx, dark);
-                        shared.save_settings();
-                    }
-                });
-            });
+/// Ask where the backup goes, then open the export dialog for it.
+pub fn pick_export(u: &mut Unlocked, shared: &mut Shared) {
+    let ask = files().set_title("Export encrypted backup").set_file_name("seepass-backup.seepass");
+    if let Some(path) = ask.save_file() {
+        if vault::is_own_file(u.vault.path(), &path) {
+            shared.error("That is the vault itself. Choose another name for the backup.");
+        } else {
+            u.dialog = Some(Dialog::ExportBackup { path, form: PasswordForm::default(), task: None });
+        }
+    }
+}
 
-            section(ui, "SECURITY", |ui| {
-                setting_row(ui, "Lock when minimized", "Minimizing the window locks the vault right away", |ui| {
-                    if widgets::switch(ui, &mut shared.settings.lock_on_minimize).changed() {
-                        shared.save_settings();
-                    }
-                });
-                widgets::divider(ui);
-                setting_row(ui, "Auto-lock after", "Locks the vault when you step away. 0 = never", |ui| {
-                    let mut lock_min = shared.settings.auto_lock_secs / 60;
-                    let r =
-                        ui.add_sized([110.0, 30.0], egui::DragValue::new(&mut lock_min).range(0..=240).suffix(" min"));
-                    if r.changed() {
-                        shared.settings.auto_lock_secs = lock_min * 60;
-                        shared.save_settings();
-                    }
-                });
-                widgets::divider(ui);
-                setting_row(
-                    ui,
-                    "Clear clipboard after",
-                    "Copied passwords are wiped from the clipboard. 0 = never",
-                    |ui| {
-                        let r = ui.add_sized(
-                            [110.0, 30.0],
-                            egui::DragValue::new(&mut shared.settings.clipboard_clear_secs).range(0..=600).suffix(" s"),
-                        );
-                        if r.changed() {
-                            shared.save_settings();
-                        }
-                    },
-                );
-                let p = u.vault.kdf_params();
-                let mem = if p.m_cost_kib >= 1024 {
-                    format!("{} MiB", p.m_cost_kib / 1024)
-                } else {
-                    format!("{} KiB", p.m_cost_kib)
-                };
-                let passes = if p.t_cost == 1 { "1 pass".to_string() } else { format!("{} passes", p.t_cost) };
-                let kdf = format!("Key derivation: Argon2id, {mem}, {passes}");
-                widgets::divider(ui);
-                setting_row(ui, "Master password", &kdf, |ui| {
-                    if row_button(ui, "🔑 Change master password...").clicked() {
-                        u.dialog = Some(Dialog::ChangePassword(PasswordForm::default(), None));
-                    }
-                });
-                // Vaults made on a slower computer (or by an older version) keep their original,
-                // cheaper settings until re-keyed. Offer to bring them up to what this one can do.
-                let tuned = KdfParams::recommended();
-                if !p.at_least(tuned) {
-                    widgets::divider(ui);
-                    setting_row(
-                        ui,
-                        "Stronger protection",
-                        &format!("Up to {} here: much slower guessing", tuned.describe()),
-                        |ui| {
-                            if row_button(ui, "🛡 Strengthen...").clicked() {
-                                u.dialog = Some(Dialog::Strengthen {
-                                    password: Zeroizing::default(),
-                                    show: false,
-                                    error: None,
-                                    task: None,
-                                });
-                            }
-                        },
-                    );
+/// Check the password against the vault on the disk, then derive a new key. Slow: for a worker thread.
+fn new_key(vault: &Path, current: &str, new: &str, strong: bool) -> Result<MasterKey> {
+    crypto::open(current, &std::fs::read(vault)?).map_err(|e| match e {
+        Error::Decrypt => Error::WrongPassword,
+        other => other,
+    })?;
+    MasterKey::derive_new(new, if strong { KdfParams::strong() } else { KdfParams::recommended() })
+}
+
+/// The buttons at the bottom right. `Some(true)` for the main one, `Some(false)` for "Cancel".
+fn buttons(ui: &mut egui::Ui, main: &str, kind: Kind, cancel: &str, enabled: bool, busy: bool) -> Option<bool> {
+    let mut pressed = None;
+    ui.add_space(6.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), widgets::CONTROL),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.add_enabled_ui(enabled && !busy, |ui| {
+                if widgets::button(ui, None, main, kind, 0.0).clicked() {
+                    pressed = Some(true);
                 }
             });
-        }
-        if u.settings_tab == 1 {
-            section(ui, "BACKUP & IMPORT", |ui| {
-                setting_row(
-                    ui,
-                    "Export",
-                    "Save a copy of the vault, encrypted with a password you choose for it",
-                    |ui| {
-                        if row_button(ui, "⬆ Export encrypted backup...").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_title("Export encrypted backup")
-                                .set_file_name("seepass-backup.seepass")
-                                .add_filter("SeePass vault", &["seepass"])
-                                .save_file()
-                            {
-                                u.dialog =
-                                    Some(Dialog::ExportBackup { path, form: PasswordForm::default(), task: None });
-                            }
-                        }
-                    },
-                );
-                widgets::divider(ui);
-                setting_row(ui, "Import", "Merge the entries of a backup or another vault into this one", |ui| {
-                    if row_button(ui, "⬇ Import / merge backup...").clicked() {
-                        pick_backup_import(u);
-                    }
-                });
+            ui.add_enabled_ui(!busy, |ui| {
+                if widgets::button(ui, None, cancel, Kind::Plain, 0.0).clicked() {
+                    pressed = Some(false);
+                }
             });
-        }
-        if u.settings_tab == 2 {
-            section(ui, "VAULT FILE", |ui| {
-                ui.add_space(14.0);
-                ui.add(
-                    egui::Label::new(RichText::new(u.vault.path().display().to_string()).small().monospace()).wrap(),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Previous version kept as {}",
-                        vault::backup_path(u.vault.path()).file_name().unwrap_or_default().to_string_lossy()
-                    ))
-                    .small()
-                    .color(widgets::pal(ui).muted),
-                );
-                ui.add_space(14.0);
-            });
-
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("DANGER ZONE").size(11.5).strong().color(DANGER));
-            });
-            widgets::banner(DANGER).inner_margin(egui::Margin::symmetric(20, 0)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                setting_row(
-                    ui,
-                    "Delete this vault",
-                    "Removes the vault file and its backup. This can't be undone.",
-                    |ui| {
-                        if widgets::danger_button(ui, "🗑 Delete this vault...", 240.0).clicked() {
-                            u.dialog = Some(Dialog::DestroyVault { typed: String::new() });
-                        }
-                    },
-                );
-            });
-        }
-    });
+            if busy {
+                ui.add(egui::Spinner::new().size(18.0).color(theme(ui).accent));
+            }
+        },
+    );
+    pressed
 }
-pub fn show_dialog(ctx: &egui::Context, u: &mut Unlocked, shared: &mut Shared) -> Option<Next> {
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(title(ui, text, 18.0));
+}
+
+fn words(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(dim(ui, text)).wrap());
+}
+
+/// A password field of a dialog. True when Enter was pressed in it.
+fn secret(ui: &mut egui::Ui, id: &str, text: &mut String, show: &mut bool, hint: &str) -> bool {
+    let r = widgets::secret_field(ui, ("dialog", id), text, show, hint);
+    r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
+pub fn show(ctx: &egui::Context, u: &mut Unlocked, shared: &mut Shared) -> Option<Next> {
     let dialog = u.dialog.as_mut()?;
     let mut close = false;
     let mut next = None;
     let mut after: Option<Nav> = None;
+    let busy = dialog.busy();
 
-    let modal = egui::Modal::new(egui::Id::new("dialog"))
-        .frame(egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(24)))
-        .show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.spacing_mut().button_padding = egui::vec2(18.0, 7.0);
-            match dialog {
-                Dialog::ConfirmDelete { id, title } => {
-                    heading(ui, "Delete entry?");
-                    ui.label(format!(
-                        "\"{title}\" will be removed from the vault. You can undo this for a few seconds."
-                    ));
-                    ui.add_space(8.0);
-                    widgets::actions(ui, |ui| {
-                        let del = ui.button(RichText::new("🗑 Delete").color(DANGER));
-                        if del.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            match u.vault.remove(id) {
-                                Ok(Some(entry)) => {
-                                    u.undo = Some((entry, std::time::Instant::now()));
-                                    after = Some(Nav::Select(None));
-                                }
-                                Ok(None) => {}
-                                Err(e) => shared.error(format!("Could not delete: {e}")),
-                            }
-                            close = true;
+    let frame = egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(22));
+    let modal = egui::Modal::new(egui::Id::new("dialog")).frame(frame).show(ctx, |ui| {
+        ui.set_width(400.0);
+        match dialog {
+            Dialog::ConfirmDelete { id, title } => {
+                heading(ui, "Delete this entry?");
+                words(ui, &format!("“{title}” is removed from the vault. You can undo it for a few seconds."));
+                let pressed = buttons(ui, "Delete entry", Kind::Danger, "Cancel", true, false);
+                // Enter means "Delete" only while no button is reached with Tab: on "Cancel" it must cancel.
+                let enter = ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(Key::Enter));
+                if pressed == Some(true) || enter {
+                    match u.vault.remove(id) {
+                        Ok(Some(entry)) => {
+                            u.undo = Some((entry, std::time::Instant::now()));
+                            after = Some(Nav::Select(None));
                         }
-                        close |= ui.button("Cancel").clicked();
-                    });
-                }
-
-                Dialog::DiscardChanges(nav) => {
-                    heading(ui, "Discard changes?");
-                    ui.label("This entry has unsaved changes.");
-                    ui.add_space(8.0);
-                    widgets::actions(ui, |ui| {
-                        if ui.button(RichText::new("Discard").color(DANGER)).clicked() {
-                            after = Some(nav.clone());
-                            close = true;
-                        }
-                        close |= ui.button("Keep editing").clicked();
-                    });
-                }
-
-                Dialog::ChangePassword(form, task) => {
-                    if let Some(result) = task::take(task) {
-                        match result.and_then(|key| u.vault.set_key(key)) {
-                            Ok(()) => {
-                                shared.toast("Master password changed");
-                                close = true;
-                            }
-                            Err(e) => form.error = Some(e.to_string()),
-                        }
+                        Ok(None) => {}
+                        Err(e) => shared.error(format!("Could not delete it: {e}")),
                     }
-                    heading(ui, "Change master password");
-                    widgets::secret_field(ui, &mut form.current, &mut form.show, "Current master password");
-                    widgets::secret_field(ui, &mut form.new, &mut form.show, "New master password");
-                    widgets::strength_meter(ui, &form.new);
-                    widgets::secret_field(ui, &mut form.confirm, &mut form.show, "Repeat new master password");
-                    ui.checkbox(&mut form.strong, "Extra-strong key derivation (about 2 s to unlock)");
-                    widgets::error_label(ui, &form.error);
-                    let busy = task.is_some();
-                    ui.add_space(8.0);
-                    widgets::actions(ui, |ui| {
-                        if ui.add_enabled(!busy, widgets::primary_button("Change")).clicked() {
-                            form.error = validate_new(&form.new, &form.confirm, true);
-                            if form.error.is_none() {
-                                // Verify the current password and derive the new key off-thread, with
-                                // key-derivation settings tuned to this computer.
-                                let path = u.vault.path().to_path_buf();
-                                let (cur, new) = (form.current.clone(), form.new.clone());
-                                let strong = form.strong;
-                                *task = Some(Task::spawn(ui.ctx(), move || {
-                                    let bytes = std::fs::read(&path)?;
-                                    seepass::crypto::open(&cur, &bytes)
-                                        .map_err(|_| seepass::Error::Kdf("the current password is wrong".into()))?;
-                                    let params = if strong { KdfParams::strong() } else { KdfParams::recommended() };
-                                    MasterKey::derive_new(&new, params)
-                                }));
-                            }
-                        }
-                        close |= ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
-                        if busy {
-                            ui.spinner();
-                        }
-                    });
+                    close = true;
                 }
-
-                Dialog::ExportBackup { path, form, task } => {
-                    if let Some(result) = task::take(task) {
-                        match result {
-                            Ok(()) => {
-                                shared.toast(format!("Backup written to {}", path.display()));
-                                close = true;
-                            }
-                            Err(e) => form.error = Some(e.to_string()),
-                        }
-                    }
-                    heading(ui, "Export encrypted backup");
-                    ui.label(RichText::new(path.display().to_string()).small().monospace());
-                    ui.label("Choose a password for the backup. It can differ from your master password.");
-                    widgets::secret_field(ui, &mut form.new, &mut form.show, "Backup password");
-                    widgets::strength_meter(ui, &form.new);
-                    widgets::secret_field(ui, &mut form.confirm, &mut form.show, "Repeat backup password");
-                    widgets::error_label(ui, &form.error);
-                    let busy = task.is_some();
-                    ui.add_space(8.0);
-                    widgets::actions(ui, |ui| {
-                        if ui.add_enabled(!busy, widgets::primary_button("Export")).clicked() {
-                            form.error = validate_new(&form.new, &form.confirm, false);
-                            if form.error.is_none() {
-                                let (dest, pw, params, data) =
-                                    (path.clone(), form.new.clone(), u.vault.kdf_params(), u.vault.snapshot());
-                                *task =
-                                    Some(Task::spawn(ui.ctx(), move || vault::write_backup(&dest, &pw, params, &data)));
-                            }
-                        }
-                        close |= ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
-                        if busy {
-                            ui.spinner();
-                        }
-                    });
-                }
-
-                Dialog::ImportBackup { path, password, show, error, task } => {
-                    if let Some(result) = task::take(task) {
-                        match result.and_then(|data| u.vault.merge(data)) {
-                            Ok(r) => {
-                                shared.toast(format!(
-                                    "Imported: {} added, {} updated, {} unchanged",
-                                    r.added, r.updated, r.unchanged
-                                ));
-                                close = true;
-                            }
-                            Err(e) => *error = Some(e.to_string()),
-                        }
-                    }
-                    heading(ui, "Import / merge backup");
-                    ui.label(RichText::new(path.display().to_string()).small().monospace());
-                    ui.label("New entries are added; entries that exist in both keep the most recently edited copy.");
-                    widgets::secret_field(ui, password, show, "Backup password");
-                    widgets::error_label(ui, error);
-                    let busy = task.is_some();
-                    ui.add_space(8.0);
-                    widgets::actions(ui, |ui| {
-                        if ui.add_enabled(!busy && !password.is_empty(), widgets::primary_button("Import")).clicked() {
-                            let (src, pw) = (path.clone(), password.clone());
-                            *task = Some(Task::spawn(ui.ctx(), move || vault::Vault::read_backup(&src, &pw)));
-                        }
-                        close |= ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
-                        if busy {
-                            ui.spinner();
-                        }
-                    });
-                }
-
-                Dialog::Strengthen { password, show, error, task } => {
-                    if let Some(result) = task::take(task) {
-                        match result.and_then(|key| u.vault.set_key(key)) {
-                            Ok(()) => {
-                                shared.toast(format!("Protection strengthened: {}", u.vault.kdf_params().describe()));
-                                close = true;
-                            }
-                            Err(e) => *error = Some(e.to_string()),
-                        }
-                    }
-                    let tuned = KdfParams::recommended();
-                    heading(ui, "Strengthen protection");
-                    ui.label(format!(
-                        "Your vault is re-encrypted with the same master password, now derived with {} instead of {}. \
-                     Unlocking takes a little longer; guessing your password takes much longer.",
-                        tuned.describe(),
-                        u.vault.kdf_params().describe()
-                    ));
-                    widgets::secret_field(ui, password, show, "Master password");
-                    widgets::error_label(ui, error);
-                    let busy = task.is_some();
-                    ui.add_space(8.0);
-                    widgets::actions(ui, |ui| {
-                        if ui
-                            .add_enabled(!busy && !password.is_empty(), widgets::primary_button("Strengthen"))
-                            .clicked()
-                        {
-                            let path = u.vault.path().to_path_buf();
-                            let pw = password.clone();
-                            *task = Some(Task::spawn(ui.ctx(), move || {
-                                let bytes = std::fs::read(&path)?;
-                                seepass::crypto::open(&pw, &bytes)
-                                    .map_err(|_| seepass::Error::Kdf("that is not the master password".into()))?;
-                                MasterKey::derive_new(&pw, KdfParams::recommended())
-                            }));
-                        }
-                        close |= ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
-                        if busy {
-                            ui.spinner();
-                        }
-                    });
-                }
-
-                Dialog::DestroyVault { typed } => {
-                    heading(ui, RichText::new("Delete this vault?").color(DANGER));
-                    ui.label(
-                        "This permanently deletes the vault file and its automatic backup. \
-                     Without an exported backup, the entries are gone for good.",
-                    );
-                    ui.label("Type DELETE to confirm:");
-                    ui.text_edit_singleline(typed);
-                    ui.add_space(8.0);
-                    widgets::actions(ui, |ui| {
-                        let ok = typed.as_str() == "DELETE";
-                        if ui.add_enabled(ok, egui::Button::new(RichText::new("Delete vault").color(DANGER))).clicked()
-                        {
-                            match vault::destroy(u.vault.path()) {
-                                Ok(()) => {
-                                    shared.toast("Vault deleted");
-                                    next = Some(Next::Setup);
-                                }
-                                Err(e) => shared.error(format!("Could not delete vault: {e}")),
-                            }
-                            close = true;
-                        }
-                        close |= ui.button("Cancel").clicked();
-                    });
-                }
+                close |= pressed.is_some();
             }
-        });
 
-    // Escape / click outside closes the dialog, except while work is running.
-    let busy = match &u.dialog {
-        Some(Dialog::ChangePassword(_, t)) => t.is_some(),
-        Some(Dialog::ExportBackup { task, .. }) => task.is_some(),
-        Some(Dialog::ImportBackup { task, .. }) => task.is_some(),
-        Some(Dialog::Strengthen { task, .. }) => task.is_some(),
-        _ => false,
-    };
-    if close || (modal.should_close() && !busy) {
+            Dialog::DiscardChanges(nav) => {
+                heading(ui, "Discard changes?");
+                words(ui, "This entry has changes that are not saved.");
+                let pressed = buttons(ui, "Discard", Kind::Danger, "Keep editing", true, false);
+                if pressed == Some(true) {
+                    after = Some(nav.clone());
+                }
+                close = pressed.is_some();
+            }
+
+            Dialog::ChangePassword { form, task } => {
+                if let Some(result) = task::take(task) {
+                    match result.and_then(|key| u.vault.set_key(key)) {
+                        Ok(()) => {
+                            shared.toast("Master password changed");
+                            close = true;
+                        }
+                        Err(e) => form.error = Some(e.to_string()),
+                    }
+                }
+                heading(ui, "Change the master password");
+                ui.add_enabled_ui(!busy, |ui| {
+                    secret(ui, "current", &mut form.current, &mut form.show, "Current master password");
+                    secret(ui, "new", &mut form.new, &mut form.show, "New master password");
+                    widgets::strength_meter(ui, &form.new);
+                    let enter = secret(ui, "repeat", &mut form.confirm, &mut form.show, "Repeat the new one");
+                    let names = ["Normal", "Extra strong"];
+                    let mut strong = usize::from(form.strong);
+                    ui.horizontal(|ui| {
+                        widgets::choice(ui, &names, &mut strong, 104.0);
+                        ui.label(dim(ui, if form.strong { "About 2 s to unlock" } else { "Under 1 s to unlock" }));
+                    });
+                    form.strong = strong == 1;
+                    widgets::error(ui, &form.error);
+                    let pressed = buttons(ui, "Change", Kind::Accent, "Cancel", true, busy);
+                    if (pressed == Some(true) || enter) && !busy {
+                        form.error = form.problem();
+                        if form.error.is_none() {
+                            let path = u.vault.path().to_path_buf();
+                            let (current, new, strong) = (form.current.clone(), form.new.clone(), form.strong);
+                            *task = Some(Task::spawn(ui.ctx(), move || new_key(&path, &current, &new, strong)));
+                        }
+                    }
+                    close |= pressed == Some(false);
+                });
+            }
+
+            Dialog::Strengthen { form, task } => {
+                if let Some(result) = task::take(task) {
+                    match result.and_then(|key| u.vault.set_key(key)) {
+                        Ok(()) => {
+                            shared.toast(format!("Protected with {} now", u.vault.kdf_params().describe()));
+                            close = true;
+                        }
+                        Err(e) => form.error = Some(e.to_string()),
+                    }
+                }
+                heading(ui, "Stronger protection");
+                words(
+                    ui,
+                    "The vault is encrypted again, with the same master password. Unlocking takes a little longer, \
+                     guessing the password much longer.",
+                );
+                let enter = secret(ui, "current", &mut form.current, &mut form.show, "Master password");
+                widgets::error(ui, &form.error);
+                let ready = !form.current.is_empty();
+                let pressed = buttons(ui, "Strengthen", Kind::Accent, "Cancel", ready, busy);
+                if (pressed == Some(true) || enter) && ready && !busy {
+                    let (path, password) = (u.vault.path().to_path_buf(), form.current.clone());
+                    form.error = None;
+                    *task = Some(Task::spawn(ui.ctx(), move || new_key(&path, &password, &password, false)));
+                }
+                close |= pressed == Some(false);
+            }
+
+            Dialog::ExportBackup { path, form, task } => {
+                if let Some(result) = task::take(task) {
+                    match result {
+                        Ok(()) => {
+                            shared.toast("Backup saved");
+                            close = true;
+                        }
+                        Err(e) => form.error = Some(e.to_string()),
+                    }
+                }
+                heading(ui, "Export a backup");
+                words(ui, &path.display().to_string());
+                words(ui, "Choose a password for it. You need it to open the backup.");
+                secret(ui, "new", &mut form.new, &mut form.show, "Backup password");
+                widgets::strength_meter(ui, &form.new);
+                let enter = secret(ui, "repeat", &mut form.confirm, &mut form.show, "Repeat it");
+                widgets::error(ui, &form.error);
+                let pressed = buttons(ui, "Export", Kind::Accent, "Cancel", true, busy);
+                if (pressed == Some(true) || enter) && !busy {
+                    form.error = form.problem();
+                    if form.error.is_none() {
+                        let (dest, password, data) = (path.clone(), form.new.clone(), u.vault.snapshot());
+                        let own = u.vault.kdf_params();
+                        *task = Some(Task::spawn(ui.ctx(), move || {
+                            // An old vault's cheap settings are no reason for a weak backup.
+                            let tuned = KdfParams::recommended();
+                            let params = if own.at_least(tuned) { own } else { tuned };
+                            vault::write_backup(&dest, &password, params, &data)
+                        }));
+                    }
+                }
+                close |= pressed == Some(false);
+            }
+
+            Dialog::ImportBackup { path, form, task } => {
+                if let Some(result) = task::take(task) {
+                    match result.and_then(|data| u.vault.merge(data)) {
+                        Ok(r) => {
+                            let (new, newer, same) = (r.added, r.updated, r.unchanged);
+                            shared.toast(format!("Imported: {new} new, {newer} updated, {same} unchanged"));
+                            close = true;
+                        }
+                        Err(Error::Decrypt) => {
+                            form.error = Some("Wrong password for this backup, or the file is damaged.".into());
+                        }
+                        Err(e) => form.error = Some(e.to_string()),
+                    }
+                }
+                heading(ui, "Import");
+                words(ui, &path.display().to_string());
+                let enter = secret(ui, "current", &mut form.current, &mut form.show, "Password of the backup");
+                widgets::error(ui, &form.error);
+                let ready = !form.current.is_empty();
+                let pressed = buttons(ui, "Import", Kind::Accent, "Cancel", ready, busy);
+                if (pressed == Some(true) || enter) && ready && !busy {
+                    let (src, password) = (path.clone(), form.current.clone());
+                    form.error = None;
+                    *task = Some(Task::spawn(ui.ctx(), move || Vault::read_backup(&src, &password)));
+                }
+                close |= pressed == Some(false);
+            }
+
+            Dialog::DestroyVault { typed } => {
+                heading(ui, "Delete this vault?");
+                words(
+                    ui,
+                    "The vault file and its previous version are deleted for good. Without a backup, all entries \
+                     are gone. Type DELETE to go on.",
+                );
+                let width = ui.available_width();
+                Field::new(ui, "destroy", "DELETE").show(ui, typed, width);
+                let pressed = buttons(ui, "Delete vault", Kind::Danger, "Cancel", typed == "DELETE", false);
+                if pressed == Some(true) {
+                    match vault::destroy(u.vault.path()) {
+                        Ok(()) => {
+                            shared.toast("Vault deleted");
+                            next = Some(Next::Setup);
+                        }
+                        Err(e) => shared.error(format!("Could not delete it: {e}")),
+                    }
+                }
+                close = pressed.is_some();
+            }
+        }
+    });
+
+    // Escape or a click outside closes the dialog, except while work is running.
+    let running = u.dialog.as_ref().is_some_and(Dialog::busy);
+    if close || (modal.should_close() && !running) {
         u.dialog = None;
+        // What was typed into its fields goes with it.
+        if u.editor.is_none() {
+            ctx.memory_mut(|m| m.data.remove_by_type::<egui::text_edit::TextEditState>());
+        }
     }
     if let Some(nav) = after {
         u.apply(nav);
     }
     next
-}
-
-fn validate_new(new: &str, confirm: &str, is_master: bool) -> Option<String> {
-    if is_master {
-        if let Some(p) = strength::master_password_problem(new) {
-            return Some(p);
-        }
-    } else if new.chars().count() < strength::MIN_MASTER_LENGTH {
-        return Some(format!("Use at least {} characters.", strength::MIN_MASTER_LENGTH));
-    }
-    (new != confirm).then(|| "The passwords do not match.".into())
-}
-
-/// A dialog's title.
-fn heading(ui: &mut egui::Ui, text: impl Into<RichText>) {
-    ui.label(text.into().size(18.0).strong());
-    ui.add_space(2.0);
 }
